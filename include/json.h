@@ -68,4 +68,7 @@ bool jv_is_null(const jv *v);
 int64_t jv_int(const jv *v, int64_t def);
 bool jv_bool(const jv *v, bool def);
 
+/* Write a parsed value back (NULL writes null). */
+void jw_value(bt_jw *w, const jv *v);
+
 #endif
