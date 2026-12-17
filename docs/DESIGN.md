@@ -356,3 +356,93 @@ d'erreur, comme `diff(1)`. Le résumé « N added, M removed » est écrit sur
 stderr pour que stdout reste exploitable. `--json` produit une ligne
 `{"change","key","syscall","call","errno","count","location","blame"}`
 par différence.
+
+## bisect
+
+### Isolation : un worktree temporaire
+
+`git bisect` dans le checkout de l'utilisateur déplacerait son HEAD et
+pourrait écraser des fichiers non commités. Un `git clone` temporaire
+serait isolé mais coûteux, et ne verrait pas les commits non poussés
+d'autres branches. **Retenu :** `git worktree add --detach` dans
+`$TMPDIR/blametrace-bisect.XXXXXX/worktree` (`mkdtemp`). Les objets sont
+partagés, la création est quasi instantanée, et l'état de bisect
+(`refs/bisect/*`, `BISECT_LOG`) est propre au worktree : le checkout et
+le HEAD de l'utilisateur ne bougent pas, ce que le test vérifie.
+
+Le programme est lancé depuis le répertoire du worktree qui correspond au
+répertoire courant. Un chemin absolu vers un fichier du dépôt est
+transposé dans le worktree, pour ne pas tracer le binaire du checkout
+principal.
+
+### Le prédicat
+
+`git bisect run` lance `blametrace __bisect-step CONFIG` sur chaque
+commit. CONFIG est un fichier JSON dans le répertoire temporaire, qui
+contient le build, la regex, l'argv, les règles de normalisation et le
+`LC_ALL` d'origine. On évite ainsi de faire transiter ces données par la
+ligne de commande que git passe à son shell. git cite chaque argument
+(`sq_quote`), et nos arguments sont nos propres chemins.
+
+Le prédicat :
+
+1. lance le build avec `sh -c CMD`. C'est **la seule exception** à la
+   règle « pas de shell » : `--build` est une ligne de commande écrite par
+   l'utilisateur pour son propre build (`make -j8 && …`). L'exécuter via
+   `sh` est le contrat de l'option, comme `git bisect run` le fait
+   lui-même. Rien d'autre (révisions, chemins, regex) ne passe par un
+   shell. Si le build échoue → **125** (git saute le commit) ;
+2. trace le programme en appelant `run --json` dans le même processus.
+   La sortie du programme va dans un log, pour ne pas polluer celle de
+   git ;
+3. calcule pour chaque événement la clé de `diff`
+   (`signature normalisée = ok|ERRNO|?`) et y applique `--match`
+   (ERE POSIX). S'il y a une correspondance → **1** (bad), et l'événement
+   est enregistré pour le rapport ; sinon → **0** (good). Si la trace est
+   incomplète, ou en cas d'erreur interne → **128**, ce qui fait
+   abandonner `git bisect run`.
+
+`git` est lancé avec `LC_ALL=C` (`proc.c`), et le prédicat hérite de cet
+environnement. Il remet donc le `LC_ALL` de l'utilisateur avant le build
+et la trace : sans cela, le comportement observé pourrait changer, par
+exemple avec l'ouverture de `locale-archive`.
+
+### Bornes vérifiées
+
+Avant de bisecter, le prédicat est lancé sur `--bad` (le comportement doit
+y apparaître) puis sur `--good` (il ne doit pas y apparaître). Sans cette
+vérification, une regex fausse ou des bornes inversées donneraient une
+réponse sans aucun sens. Le coût est de deux builds de plus. Si une borne
+est fausse ou ne compile pas, le code de sortie est 1, avec un message
+explicite.
+
+### Lecture du résultat
+
+Le texte de git change selon les versions : « is the first bad commit »
+en 2.4x, « is the first 'bad' commit » en 2.5x. Le premier commit fautif
+est donc lu dans `refs/bisect/bad` du worktree, une fois
+`git bisect run` terminé avec succès. Seul le cas « il ne reste que des
+commits sautés » dépend du texte, pour afficher la liste des candidats
+(code de sortie 1).
+
+### Nettoyage garanti
+
+Le nettoyage (`git worktree remove --force`, ou à défaut `rm -rf` via
+`nftw` puis `git worktree prune`, puis suppression du répertoire
+temporaire) est fait sur tous les chemins de sortie. En cas de signal :
+
+- SIGINT, SIGTERM, SIGHUP et SIGQUIT sont interceptés pendant toute la
+  durée de vie du worktree ;
+- les enfants (git, et à travers lui le prédicat, `make` et le programme
+  tracé) sont lancés dans **leur propre groupe de processus**. Le
+  gestionnaire envoie SIGTERM à tout le groupe, ce qui ne laisse aucun
+  build orphelin écrire dans un worktree en cours de suppression. Le
+  traceur utilise `PTRACE_O_EXITKILL`, donc le programme tracé meurt avec
+  lui. Les signaux sont bloqués entre `fork()` et la publication du
+  groupe, pour qu'aucun signal ne passe entre les deux ;
+- après le nettoyage, blametrace se termine par le même signal
+  (`raise`), comme l'attend le shell appelant. Le code est 128+N.
+
+Un `kill -9` ne peut pas être intercepté. Dans ce cas, le worktree reste
+dans `$TMPDIR`, et `git worktree prune` le retire une fois le répertoire
+supprimé.
