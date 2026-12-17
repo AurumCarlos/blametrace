@@ -2,15 +2,14 @@
 
 [![CI](https://github.com/AurumCarlos/blametrace/actions/workflows/ci.yml/badge.svg)](https://github.com/AurumCarlos/blametrace/actions/workflows/ci.yml)
 
-**Un `git blame` des actions d'un programme.**
+**A `git blame` for the actions of a program.**
 
-`blametrace` lance un programme sous `ptrace` et intercepte ses appels
-système importants : ouverture de fichiers, connexions réseau et
-lancements de programmes. Pour chacun, il remonte la pile d'appels avec
-libdwfl et retient la première frame qui appartient à votre dépôt git. Il
-fait ensuite un `git blame` de cette ligne. On obtient, pour chaque
-action du programme, la ligne de code responsable et le dernier commit
-qui a modifié cette ligne.
+`blametrace` runs a program under `ptrace` and intercepts its important
+system calls: opening files, connecting to the network and starting
+programs. For each call, it walks up the call stack with libdwfl and keeps
+the first frame that belongs to your git repository. It then runs
+`git blame` on that line. For each action of the program, you get the line
+of code responsible for it and the last commit that changed this line.
 
 ```
 $ blametrace run -- ./toy
@@ -18,71 +17,72 @@ openat("toy.conf", O_RDONLY) = 3  <- config.c:10 load_config()  <- 7f7897e "load
 connect(127.0.0.1:40697) = 0  <- net.c:23 send_metrics()  <- be2a798 "add telemetry" (Carol, 2024-06-15)
 ```
 
-La démo de [`demo/demo.sh`](demo/demo.sh) enchaîne `run`, `diff` et
-`bisect` sur un petit dépôt recréé à chaque fois. Son enregistrement se
-rejoue avec `asciinema play demo/demo.cast`.
+The demo, [`demo/demo.sh`](demo/demo.sh), plays `run`, `diff` and `bisect`
+on a small repository that it rebuilds each time. Replay its recording with
+`asciinema play demo/demo.cast`.
 
-Deux modes s'appuient sur ces traces :
+Two modes build on these traces:
 
-- **`diff`** compare le *comportement* de deux exécutions (par exemple
-  avant et après un changement) et indique, pour chaque action nouvelle,
-  la ligne responsable et son blame ;
-- **`bisect`** trouve le commit qui a introduit un comportement (« depuis
-  quand ce programme se connecte-t-il à ce serveur ? ») en pilotant
-  `git bisect run` dans un worktree temporaire.
+- **`diff`** compares the *behaviour* of two runs (for example before and
+  after a change) and shows, for each new action, the line responsible for
+  it and its blame;
+- **`bisect`** finds the commit that introduced a behaviour ("since when
+  does this program connect to that server?") by driving `git bisect run`
+  in a temporary worktree.
 
-Plateforme : Linux x86-64. Langage : C11. Seule dépendance : elfutils.
+Platform: Linux x86-64. Language: C11. Only dependency: elfutils.
 
 ---
 
 ## Installation
 
-Sous Arch Linux :
+On Arch Linux:
 
 ```sh
-pacman -S elfutils            # libdw / libdwfl (seule dépendance)
+pacman -S elfutils            # libdw / libdwfl (the only dependency)
 pacman -S --needed base-devel git   # gcc, make, pkg-config, git
-make                          # produit build/blametrace
+make                          # builds build/blametrace
 ```
 
-Le binaire est autonome. Copiez `build/blametrace` dans un répertoire du
-`PATH`.
+On Debian or Ubuntu, the packages are `libdw-dev`, `gcc`, `make`,
+`pkg-config` and `git`.
 
-Tests :
+The binary is self-contained. Copy `build/blametrace` to a directory of
+your `PATH`.
+
+Tests:
 
 ```sh
-make check      # tests unitaires + tests d'intégration
-make asan       # idem, recompilé avec -fsanitize=address,undefined
-make valgrind   # idem, blametrace sous valgrind (fuites, erreurs mémoire)
+make check      # unit tests + integration tests
+make asan       # same, rebuilt with -fsanitize=address,undefined
+make valgrind   # same, with blametrace under valgrind (leaks, memory errors)
 ```
 
-Les tests n'accèdent jamais à Internet : le test réseau se connecte à un
-petit serveur lancé sur 127.0.0.1. Il faut `valgrind` pour la dernière
-cible.
+The tests never access the Internet: the network test connects to a small
+server started on 127.0.0.1. The last target needs `valgrind`.
 
-**ptrace.** Avec `kernel.yama.ptrace_scope` à 0 ou 1 (la valeur par
-défaut d'Arch), un processus peut tracer ses descendants, ce qui suffit à
-`blametrace`. Avec 2 ou 3, le traçage est réservé à root, ou impossible.
+**ptrace.** With `kernel.yama.ptrace_scope` set to 0 or 1 (the default on
+Arch), a process can trace its descendants, which is enough for
+`blametrace`. With 2 or 3, tracing is reserved to root, or impossible.
 
-**Informations de débogage.** Pour qu'une action soit attribuée, le code
-de votre dépôt doit être compilé avec `-g`. Les bibliothèques système
-n'ont pas besoin de symboles : leurs frames sont seulement traversées.
+**Debug information.** An action can only be attributed if the code of your
+repository is compiled with `-g`. System libraries do not need symbols:
+their frames are only walked through.
 
 ---
 
-## Utilisation
+## Usage
 
-Tous les exemples ci-dessous sont des sorties réelles, obtenues sur le
-dépôt jouet des tests (`sh tests/fixtures/make_repo.sh /tmp/demo/toy`).
-Ce dépôt contient sept commits de cinq auteurs. Le programme `toy` lit un
-fichier de configuration, envoie des métriques sur 127.0.0.1, lance un
-programme d'aide dans un processus fils et écrit un fichier d'état depuis
-un thread.
+All the examples below are real output, obtained on the toy repository of
+the tests (`sh tests/fixtures/make_repo.sh /tmp/demo/toy`). It contains
+seven commits by five authors. The `toy` program reads a configuration
+file, sends metrics to 127.0.0.1, starts a helper program in a child
+process and writes a state file from a thread.
 
-### `run` : tracer et attribuer
+### `run`: trace and attribute
 
 ```
-blametrace run [options] -- programme [args...]
+blametrace run [options] -- program [args...]
 ```
 
 ```
@@ -104,34 +104,34 @@ connect(127.0.0.1:40697) = 0  <- net.c:23 send_metrics()  <- be2a798 "add teleme
 toy: done
 ```
 
-Chaque ligne se lit ainsi : l'appel décodé, son résultat (avec le nom de
-l'errno en cas d'échec), la première frame du dépôt (`fichier:ligne
-fonction()`), puis le commit, son résumé, l'auteur et la date. Le préfixe
-`[pid N]` désigne un autre processus que le premier. Ici, c'est le fils
-qui exécute `/bin/true`, dont toutes les actions viennent de la libc.
-Le préfixe `[tid N]` désigne un autre thread.
-`<no frame in repo>` signifie qu'aucune frame de la pile ne vient du
-dépôt : chargeur dynamique, libc, ou programme externe.
+Each line reads as follows: the decoded call, its result (with the errno
+name if it failed), the first frame of the repository (`file:line
+function()`), then the commit, its summary, the author and the date. The
+`[pid N]` prefix marks a process other than the first one. Here, it is the
+child that runs `/bin/true`, whose own actions all come from libc. The
+`[tid N]` prefix marks another thread. `<no frame in repo>` means that no
+frame of the stack comes from the repository: dynamic loader, libc, or
+external program.
 
-Le code de sortie de `blametrace run` est celui du programme tracé, ou
-128+N s'il a été tué par le signal N. Les erreurs d'utilisation donnent
-2, et les erreurs internes 255.
+The exit status of `blametrace run` is that of the traced program, or
+128+N if it was killed by signal N. Usage errors give 2, and internal
+errors 255.
 
-| option | effet |
+| option | effect |
 |---|---|
-| `--repo DIR` | dépôt auquel attribuer (défaut : celui du répertoire courant) |
-| `--rev REV` | révision à blâmer (défaut : `HEAD`) |
-| `--no-blame` | tracer sans attribuer |
-| `--stack` | afficher toute la pile symbolisée de chaque appel |
-| `--depth N` | profondeur maximale de pile (défaut : 64) |
-| `--extra` | tracer aussi `unlink*` et `rename*` |
-| `--no-seccomp` | arrêter le programme à chaque appel système au lieu de filtrer avec seccomp-BPF (plus lent, sans `no_new_privs`) |
-| `--json` | sortie JSON Lines |
-| `-o FICHIER` | écrire la trace dans un fichier |
-| `--color auto\|always\|never` | couleurs (défaut : seulement vers un terminal ; `NO_COLOR` est respecté) |
-| `--debuginfod` | autoriser elfutils à télécharger des symboles (désactivé par défaut) |
+| `--repo DIR` | repository to attribute to (default: that of the current directory) |
+| `--rev REV` | revision to blame (default: `HEAD`) |
+| `--no-blame` | trace without attribution |
+| `--stack` | print the whole symbolized stack of each call |
+| `--depth N` | maximum stack depth (default: 64) |
+| `--extra` | also trace `unlink*` and `rename*` |
+| `--no-seccomp` | stop the program at every system call instead of filtering with seccomp-BPF (slower, without `no_new_privs`) |
+| `--json` | JSON Lines output |
+| `-o FILE` | write the trace to a file |
+| `--color auto\|always\|never` | colours (default: only to a terminal; `NO_COLOR` is honoured) |
+| `--debuginfod` | let elfutils download symbols (off by default) |
 
-**Pile complète**, avec `--stack` :
+**Full stack**, with `--stack`:
 
 ```
 connect(127.0.0.1:57033) = 0  <- net.c:23 send_metrics()  <- be2a798 "add telemetry" (Carol, 2024-06-15)
@@ -143,13 +143,12 @@ connect(127.0.0.1:57033) = 0  <- net.c:23 send_metrics()  <- be2a798 "add teleme
     #5  0x0000622de58c2195 _start (toy)
 ```
 
-La frame #0 est dans la libc, donc la frame retenue est la #1, la
-première qui vient du dépôt.
+Frame #0 is in libc, so the retained frame is #1, the first one that comes
+from the repository.
 
-**Arbre de travail modifié.** Le blame porte sur le contenu actuel des
-fichiers (`git blame --contents`) : une ligne modifiée et non commitée
-est signalée comme telle, et les lignes déplacées restent attribuées à
-leur commit d'origine.
+**Modified work tree.** The blame applies to the current content of the
+files (`git blame --contents`): a modified, uncommitted line is reported as
+such, and lines that moved are still attributed to their original commit.
 
 ```
 $ sed -i 's/toy.conf/toy.ini/' config.c && make
@@ -158,18 +157,18 @@ blametrace: warning: the work tree of /tmp/demo/toy differs from ff728b1: modifi
 openat("toy.ini", O_RDONLY) = -1 ENOENT  <- config.c:10 load_config()  <- Not Committed Yet
 ```
 
-**Binaire strippé.** Le programme est tracé quand même, mais ses frames
-ne peuvent pas être attribuées :
+**Stripped binary.** The program is still traced, but its frames cannot be
+attributed:
 
 ```
 blametrace: warning: /tmp/demo/toy-stripped has no debug information (stripped?): its frames cannot be attributed
 ```
 
-### Sortie JSON
+### JSON output
 
-`--json` écrit un objet par ligne : un enregistrement `meta` au début,
-un `event` par appel système, et un `exit` à la fin. Exemple (la pile est
-abrégée ici) :
+`--json` writes one object per line: a `meta` record at the start, an
+`event` for each system call, and an `exit` at the end. Example (the stack
+is shortened here):
 
 ```json
 {"type":"meta","format":1,"argv":["./toy"],"repo":"/tmp/demo/toy","commit":"ff728b1c391db99953b61a32bdfda776d5a8d555","dirty":false,"start":"2026-12-17T22:57:16.132624Z"}
@@ -177,17 +176,17 @@ abrégée ici) :
 {"type":"exit","status":0}
 ```
 
-Un chemin qui n'est pas en UTF-8 garde ses octets : un octet invalide
-`XX` est écrit `\udcXX` (« surrogateescape »). Le format complet est
-décrit dans [docs/DESIGN.md](docs/DESIGN.md#sortie-json-lines).
+A path that is not valid UTF-8 keeps its bytes: an invalid byte `XX` is
+written `\udcXX` ("surrogateescape"). The full format is described in
+[docs/DESIGN.md](docs/DESIGN.md#json-lines-output).
 
-### `diff` : ce qui a changé dans le comportement
+### `diff`: what changed in the behaviour
 
 ```
 blametrace diff [options] A.jsonl B.jsonl
 ```
 
-Avant le commit « add telemetry » (tag `fixbuild`) et sur `main` :
+Before the "add telemetry" commit (tag `fixbuild`) and on `main`:
 
 ```
 $ git checkout fixbuild && make && blametrace run --json -o old.jsonl -- ./toy
@@ -203,44 +202,42 @@ $ blametrace diff old.jsonl new.jsonl
 11 added, 0 removed
 ```
 
-Trois comportements sont nouveaux : la connexion, le lancement de
-`/bin/true` et le fichier d'état. Chacun est attribué au commit de sa
-ligne, d'après le blame de la trace B. Ce commit n'est pas toujours celui
-qui a introduit le comportement : pour cela, utilisez `bisect` (voir
-[l'exemple de curl](#real-world-example)). Les lignes `locale` viennent
-de `/bin/true` lui-même, d'où `<no frame in repo>`. Entre `fixbuild` et
-`telemetry`, la seule différence est le `connect` (c'est vérifié par le
-test `t_diff.sh`).
+Three behaviours are new: the connection, the start of `/bin/true` and the
+state file. Each one is attributed to the commit of its line, from the
+blame of trace B. This commit is not always the one that introduced the
+behaviour: for that, use `bisect` (see [the curl
+example](#real-world-example)). The `locale` lines come from `/bin/true`
+itself, hence `<no frame in repo>`. Between `fixbuild` and `telemetry`, the
+only difference is the `connect` (checked by the `t_diff.sh` test).
 
-Les deux exécutions ont utilisé des ports différents, mais le `connect`
-n'apparaît qu'une fois : il est **normalisé**. Chaque événement est
-réduit à une clé, faite de sa signature normalisée et de son résultat
-(`ok`, le nom de l'errno, ou `?`). Une différence de clé est une
-différence de comportement. L'ordre des événements et leur nombre
-d'occurrences n'en sont pas.
+The two runs used different ports, but the `connect` appears only once: it
+is **normalized**. Each event is reduced to a key, made of its normalized
+signature and its result (`ok`, the errno name, or `?`). A different key is
+a different behaviour. The order of the events and their number of
+occurrences are not.
 
-| normalisation par défaut | exemple |
+| default normalization | example |
 |---|---|
-| descripteurs de fichiers (autres que `AT_FDCWD`) | `openat(<fd>, "x", O_RDONLY)` |
-| PID dans `/proc` | `/proc/1234/status` → `/proc/<pid>/status` |
-| noms dans `/tmp`, `/var/tmp` | `/tmp/tmp.Ab12Cd/x` → `/tmp/<tmp>/x` |
-| ports éphémères (32768–65535) dans `connect` | `127.0.0.1:47523` → `127.0.0.1:<eport>` |
+| file descriptors (other than `AT_FDCWD`) | `openat(<fd>, "x", O_RDONLY)` |
+| PIDs in `/proc` | `/proc/1234/status` → `/proc/<pid>/status` |
+| names in `/tmp`, `/var/tmp` | `/tmp/tmp.Ab12Cd/x` → `/tmp/<tmp>/x` |
+| ephemeral ports (32768–65535) in `connect` | `127.0.0.1:47523` → `127.0.0.1:<eport>` |
 
-| option | effet |
+| option | effect |
 |---|---|
-| `--rule 'REGEX=>REMPL'` | règle supplémentaire (ERE POSIX, `\1`..`\9`), répétable |
-| `--rules FICHIER` | une règle par ligne, `#` pour les commentaires |
-| `--no-default-rules` | désactiver les règles par défaut |
-| `--ignore-result` | ne comparer que les appels, pas leur succès ou leur échec |
-| `--json` | une ligne JSON par différence |
+| `--rule 'REGEX=>REMPL'` | additional rule (POSIX ERE, `\1`..`\9`), repeatable |
+| `--rules FILE` | one rule per line, `#` for comments |
+| `--no-default-rules` | turn off the default rules |
+| `--ignore-result` | compare only the calls, not whether they succeed or fail |
+| `--json` | one JSON line per difference |
 
-Code de sortie : 0 si les comportements sont identiques, 1 s'il y a des
-différences, 2 en cas d'erreur. Le résumé est écrit sur stderr.
+Exit status: 0 if the behaviours are identical, 1 if there are differences,
+2 on error. The summary is written to stderr.
 
-### `bisect` : depuis quand ?
+### `bisect`: since when?
 
 ```
-blametrace bisect --good REV --bad REV --match ERE [--build CMD] [options] -- programme [args...]
+blametrace bisect --good REV --bad REV --match ERE [--build CMD] [options] -- program [args...]
 ```
 
 ```
@@ -258,38 +255,38 @@ behaviour: connect(127.0.0.1:57033)
     <- net.c:23 send_metrics()  <- be2a798 "add telemetry" (Carol, 2024-06-15)
 ```
 
-`--match` est une regex POSIX étendue, appliquée à la clé de `diff`, par
-exemple `connect(127.0.0.1:<eport>) = ok`. Une regex sur la clé peut
-donc aussi viser un échec : `'^openat\("toy\.conf".* = ENOENT$'`.
+`--match` is a POSIX extended regex, applied to the key used by `diff`, for
+example `connect(127.0.0.1:<eport>) = ok`. A regex on the key can therefore
+also target a failure: `'^openat\("toy\.conf".* = ENOENT$'`.
 
-Fonctionnement :
+How it works:
 
-1. `git worktree add` dans un répertoire temporaire. Votre checkout, votre
-   HEAD et vos fichiers non commités ne sont jamais touchés.
-2. Vérification des bornes : le comportement doit apparaître à `--bad` et
-   pas à `--good`. Sinon le code de sortie est 1, avec un message clair.
-3. `git bisect run blametrace __bisect-step CONFIG`. Pour chaque commit,
-   le prédicat lance `sh -c "$BUILD"` dans le worktree (un échec renvoie
-   **125**, et git saute le commit), puis trace le programme et cherche
-   la regex. Il renvoie 1 si le comportement est présent, 0 s'il est
+1. `git worktree add` in a temporary directory. Your checkout, your HEAD
+   and your uncommitted files are never touched.
+2. Check of the bounds: the behaviour must occur at `--bad` and not at
+   `--good`. Otherwise the exit status is 1, with a clear message.
+3. `git bisect run blametrace __bisect-step CONFIG`. For each commit, the
+   predicate runs `sh -c "$BUILD"` in the worktree (a failure returns
+   **125**, and git skips the commit), then traces the program and searches
+   for the regex. It returns 1 if the behaviour is present, 0 if it is
    absent.
-4. Le worktree et le répertoire temporaire sont **toujours** supprimés, y
-   compris sur Ctrl-C ou SIGTERM. Les processus lancés (git, build,
-   programme tracé) sont arrêtés avant.
+4. The worktree and the temporary directory are **always** removed, even on
+   Ctrl-C or SIGTERM. The processes it started (git, build, traced program)
+   are stopped first.
 
-Le programme est lancé depuis le répertoire du worktree qui correspond au
-répertoire courant. Code de sortie : 0 si le commit est trouvé, 1 sans
-réponse (bornes fausses, ou seulement des commits impossibles à
-compiler), 2 pour une erreur d'utilisation.
+The program is started from the directory of the worktree that corresponds
+to the current directory. Exit status: 0 if the commit is found, 1 if there
+is no answer (wrong bounds, or only commits that do not build), 2 for a
+usage error.
 
 ---
 
 ## Real-world example
 
-curl, compilé depuis son dépôt officiel (HTTP seulement, sans TLS,
-`-g -fno-omit-frame-pointer`), interroge un serveur local. Extrait de la
-trace de **curl 8.24.0**, sans les bibliothèques ni les locales (les chemins
-des commandes sont abrégés) :
+curl, built from its official repository (HTTP only, without TLS,
+`-g -fno-omit-frame-pointer`), queries a local server. Extract of the trace
+of **curl 8.24.0**, without the libraries and locales (the paths in the
+commands are shortened):
 
 ```
 $ blametrace run --repo ~/curl -- ./curl -s -o /tmp/out http://127.0.0.1:36293/
@@ -299,8 +296,8 @@ connect(127.0.0.1:36293) = -1 EINPROGRESS  <- lib/cf-socket.c:1477 do_connect() 
 openat("/tmp/out", O_WRONLY|O_CREAT|O_TRUNC, 0666) = 7  <- src/tool_cb_wrt.c:88 tool_create_output_file()  <- 20142f5 "build: avoid overriding system symbols for fopen functions" (Viktor Szakats, 2025-09-14)
 ```
 
-Entre **curl 7.81.0 et 7.82.0**, une seule différence de comportement :
-curl cherche un fichier de configuration de plus.
+Between **curl 7.81.0 and 7.82.0**, there is a single difference in
+behaviour: curl looks for one more configuration file.
 
 ```
 $ blametrace diff 7_81_0.jsonl 7_82_0.jsonl
@@ -314,160 +311,155 @@ first bad commit: 764e4f066d5719e68fa0d6b0b0d9efa0625c5c15
 ...
 ```
 
-Les deux réponses sont différentes, et c'est normal. Le blame désigne le
-dernier commit qui a touché la ligne de l'`open()`. Cette ligne n'a pas
-changé : c'est la liste des chemins à essayer qui s'est allongée. `bisect`
-trouve le commit qui a vraiment introduit le comportement (ici en
-1 min 52 s, avec dix compilations de curl).
+The two answers differ, and this is expected. The blame names the last
+commit that touched the line of the `open()`. That line did not change: it
+is the list of paths to try that got longer. `bisect` finds the commit that
+really introduced the behaviour (here in 1 min 52 s, with ten builds of
+curl).
 
 ---
 
-## Performances
+## Performance
 
-`blametrace` installe un filtre seccomp-BPF dans le programme tracé : le
-noyau ne l'arrête que sur les appels suivis, et le reste s'exécute à
-vitesse normale. `--no-seccomp` garde l'ancien mode, qui arrête le
-programme à l'entrée et à la sortie de chaque appel système. Les deux
-modes produisent la même trace (vérifié par `t_seccomp.sh`).
+`blametrace` installs a seccomp-BPF filter in the traced program: the
+kernel stops it only on the traced calls, and the rest runs at normal
+speed. `--no-seccomp` keeps the old mode, which stops the program at the
+entry and exit of every system call. Both modes produce the same trace
+(checked by `t_seccomp.sh`).
 
-Mesure avec `make bench` : 200 000 `read` de 16 octets, 200 000 `getpid`
-et 100 `openat`, dont seuls les `openat` sont suivis.
+Measured with `make bench`: 200,000 `read` of 16 bytes, 200,000 `getpid`
+and 100 `openat`, of which only the `openat` are traced.
 
-| mode | médiane de 7 exécutions | par rapport au natif |
+| mode | median of 7 runs | relative to native |
 |---|---|---|
-| sans traçage | 35,9 ms | ×1,0 |
-| `--no-seccomp` | 21 585,6 ms | ×602 |
-| seccomp-BPF (défaut) | 56,0 ms | ×1,6 |
+| untraced | 35.9 ms | ×1.0 |
+| `--no-seccomp` | 21,585.6 ms | ×602 |
+| seccomp-BPF (default) | 56.0 ms | ×1.6 |
 
-Conditions : i7-12650H, Arch Linux sous **WSL2** (noyau 6.6.87.2), avec
-`--no-blame`. Ce programme est un cas extrême, car il ne fait que des
-appels système. Le coût d'un arrêt ptrace dépend aussi beaucoup de la
-machine : les rapports seront différents sur un Linux natif.
+Conditions: i7-12650H, Arch Linux under **WSL2** (kernel 6.6.87.2), with
+`--no-blame`. This program is an extreme case, because it does nothing but
+system calls. The cost of a ptrace stop also depends a lot on the machine:
+the ratios will be different on native Linux.
 
 ---
 
 ## Architecture
 
 ```
-run:     programme
-           -> tracer        ptrace : entrées/sorties des syscalls, threads, fork, exec
-           -> syscalls      table des appels suivis + decode (mémoire du processus tracé)
-           -> unwind        pile d'appels avec libdwfl
-           -> symbolize     adresse -> fonction, fichier:ligne (DWARF, cache)
-           -> attrib        première frame dont le fichier est dans le dépôt
+run:     program
+           -> tracer        ptrace: syscall entries/exits, threads, fork, exec
+           -> syscalls      table of traced calls + decode (memory of the traced process)
+           -> unwind        call stack with libdwfl
+           -> symbolize     address -> function, file:line (DWARF, cache)
+           -> attrib        first frame whose file is in the repository
            -> blame         git blame --porcelain (fork/execvp, cache)
-           -> output        texte ou JSON Lines
+           -> output        text or JSON Lines
 
-diff:    A.jsonl, B.jsonl -> json -> normalize -> ensembles de clés -> +/- (blame de B)
+diff:    A.jsonl, B.jsonl -> json -> normalize -> sets of keys -> +/- (blame of B)
 
-bisect:  worktree temporaire -> git bisect run -> blametrace __bisect-step
-                                                  (build, run --json, --match)
+bisect:  temporary worktree -> git bisect run -> blametrace __bisect-step
+                                                 (build, run --json, --match)
 ```
 
-Un `.h` par module dans `include/`, l'implémentation dans `src/` :
+One `.h` per module in `include/`, the implementation in `src/`:
 
-| module | rôle |
+| module | role |
 |---|---|
-| `tracer` | boucle `ptrace` : fork/TRACEME/exec, options, entrées/sorties de syscalls via `PTRACE_GET_SYSCALL_INFO`, threads, fork/vfork/clone, exec, signaux |
-| `syscalls` | table des appels suivis (open, openat, connect, execve, execveat ; avec `--extra` : unlink*, rename*) et description de leurs arguments |
-| `seccomp` | filtre seccomp-BPF généré à partir de la table de `syscalls`, pour ne s'arrêter que sur les appels suivis |
-| `decode` | lecture de la mémoire du processus tracé (`process_vm_readv`) : chaînes, argv, `sockaddr` IPv4/IPv6/unix, flags d'`open`, noms d'errno |
-| `event` | événement (arguments, retour, pile, blame), formes texte et normalisée |
-| `unwind` | une session libdwfl par processus (`dwfl_linux_proc_attach`), modules rechargés après un exec ou un dlopen |
-| `symbolize` | adresse → fonction, fichier, ligne ; cache par (build-id, adresse) ; chemins canoniques |
-| `attrib` | choix de la première frame dont le fichier source est dans le dépôt |
-| `blame` | `git blame --porcelain -L n,n --contents`, parseur porcelain, cache, détection d'un arbre modifié |
-| `proc` | exécution de `git` sans shell : `fork`/`execvp`, pipes, `poll`, groupes de processus |
-| `output` | rendu texte (couleurs, `--stack`) et JSON Lines |
-| `json` | écriture et lecture JSON (surrogateescape pour les octets non UTF-8) |
-| `normalize` | règles `REGEX=>REMPL` en ERE POSIX |
-| `diff` | clés de comportement et comparaison de deux traces |
-| `bisect` | worktree, prédicat, vérification des bornes, nettoyage garanti |
-| `cli`, `main` | options et sous-commandes |
-| `common`, `strmap` | erreurs, allocation, chaînes dynamiques, table de hachage |
+| `tracer` | `ptrace` loop: fork/TRACEME/exec, options, syscall entries/exits through `PTRACE_GET_SYSCALL_INFO`, threads, fork/vfork/clone, exec, signals |
+| `syscalls` | table of the traced calls (open, openat, connect, execve, execveat; with `--extra`: unlink*, rename*) and description of their arguments |
+| `seccomp` | seccomp-BPF filter generated from the table of `syscalls`, to stop only on the traced calls |
+| `decode` | reading the memory of the traced process (`process_vm_readv`): strings, argv, IPv4/IPv6/unix `sockaddr`, `open` flags, errno names |
+| `event` | event (arguments, return value, stack, blame), text and normalized forms |
+| `unwind` | one libdwfl session per process (`dwfl_linux_proc_attach`), modules reloaded after an exec or a dlopen |
+| `symbolize` | address → function, file, line; cache keyed by (build-id, address); canonical paths |
+| `attrib` | choice of the first frame whose source file is in the repository |
+| `blame` | `git blame --porcelain -L n,n --contents`, porcelain parser, cache, detection of a modified tree |
+| `proc` | running `git` without a shell: `fork`/`execvp`, pipes, `poll`, process groups |
+| `output` | text (colours, `--stack`) and JSON Lines rendering |
+| `json` | JSON writer and reader (surrogateescape for non-UTF-8 bytes) |
+| `normalize` | `REGEX=>REMPL` rules in POSIX ERE |
+| `diff` | behaviour keys and comparison of two traces |
+| `bisect` | worktree, predicate, check of the bounds, guaranteed cleanup |
+| `cli`, `main` | options and subcommands |
+| `common`, `strmap` | errors, allocation, dynamic strings, hash table |
 
-Les choix techniques, les options écartées et leurs raisons sont dans
+The technical choices, the rejected options and the reasons are in
 [docs/DESIGN.md](docs/DESIGN.md).
 
-**Sécurité.** `blametrace` ne passe jamais par un shell pour ses propres
-commandes : `git` est lancé avec `fork` et `execvp`, et les arguments
-sont passés tels quels. Les révisions sont vérifiées avec
-`rev-parse --verify --end-of-options`, ce qui empêche une révision de
-ressembler à une option. La seule exception est `bisect --build`, qui est
-par définition une ligne de commande écrite par l'utilisateur, exécutée
-avec `sh -c`.
+**Security.** `blametrace` never goes through a shell for its own commands:
+`git` is started with `fork` and `execvp`, and the arguments are passed as
+they are. Revisions are checked with `rev-parse --verify --end-of-options`,
+so a revision cannot look like an option. The only exception is
+`bisect --build`, which is by definition a command line written by the
+user, run with `sh -c`.
 
 **Tests.**
 
-- `tests/unit/` : décodage des arguments et des `sockaddr`, lecture
-  mémoire, normalisation, parseur porcelain, dates, JSON, table de
-  hachage et chemins canoniques des symboles.
-- `tests/integration/` : traçage, déroulement de pile (PIE, non-PIE,
-  threads, strippé, liens symboliques), attribution et blame (arbre
-  modifié, autre révision, autre dépôt), JSON, diff, bisect
-  (interruption comprise).
-- Tous les tests passent sous `make check`, `make asan` et
-  `make valgrind`.
+- `tests/unit/`: decoding of arguments and `sockaddr`, memory reads, the
+  seccomp filter, normalization, porcelain parser, dates, JSON, hash table
+  and canonical paths of symbols.
+- `tests/integration/`: tracing, stack unwinding (PIE, non-PIE, threads,
+  stripped, symbolic links), attribution and blame (modified tree, other
+  revision, other repository), JSON, seccomp and ptrace modes, io_uring
+  warning, diff, bisect (including interruption), demo script.
+- The CI runs `make check`, `make asan` and `make valgrind` on Ubuntu, and
+  `make check` in an Arch Linux container.
 
 ---
 
-## Limites connues
+## Known limits
 
-- **x86-64 uniquement.** Les appels 32 bits (`int 0x80`) et x32 sont
-  ignorés, avec un avertissement.
-- **Informations de débogage nécessaires.** Un binaire strippé est tracé,
-  mais ses frames ne peuvent pas être attribuées : un avertissement le
-  signale. Avec `-O2`, une fonction intégrée (inlinée) est attribuée à la
-  ligne de son corps, mais le nom affiché est celui de la fonction qui
-  l'appelle. Une frame peut manquer après une optimisation d'appel
-  terminal (tail call).
-- **Langages compilés seulement.** Pour Python, Node, la JVM, etc., la
-  pile native montre l'interpréteur et pas votre code.
-- **Appels suivis.** Seuls `open`, `openat`, `connect`, `execve` et
-  `execveat` sont suivis, plus `unlink*` et `rename*` avec `--extra`.
-  `openat2`, `sendto`, `bind`, `accept`, etc. ne le sont pas.
-- **io_uring.** Les E/S soumises par un anneau io_uring (ouvertures et
-  connexions comprises) échappent à `ptrace`. blametrace le signale une
-  fois par processus, dès le premier `io_uring_setup` : un avertissement
-  sur stderr, et un enregistrement `"type":"warning"` en JSON.
-- **Heuristique d'attribution.** C'est la frame du dépôt la plus proche
-  de l'appel qui est blâmée. Si votre code passe par un *wrapper* interne
-  (par exemple `xopen()`), toutes les ouvertures sont attribuées au
-  wrapper. Pour l'instant, aucune option ne permet de l'ignorer.
-- **Coût.** Par défaut, un filtre seccomp-BPF n'arrête le programme que
-  sur les appels suivis (voir [Performances](#performances)). Chaque appel
-  suivi coûte encore deux arrêts et un déroulement de pile.
-- **ptrace.** Un programme déjà tracé, ou qui utilise lui-même `ptrace`
-  (débogueurs, sandboxes), ne peut pas être tracé. Le filtre seccomp
-  impose `no_new_privs` : les exécutables setuid (`sudo`, `ping`…)
-  n'obtiennent pas leurs privilèges, même si blametrace est lancé par
-  root (sauf avec `--no-seccomp`). Sans `PTRACE_SEIZE`, un `SIGSTOP` ou un
-  Ctrl-Z envoyé au programme tracé ne le suspend pas vraiment (voir
-  DESIGN.md).
-- **Conteneurs.** Si un filtre seccomp déjà en place (profil Docker par
-  défaut, par exemple) refuse un appel, cette tentative n'apparaît pas
-  dans la trace. Elle y est avec `--no-seccomp`.
-- **Blame et origine.** Le blame donne le dernier commit qui a modifié la
-  ligne. Après un renommage ou un changement de style, ce n'est pas celui
-  qui a introduit le comportement ; `bisect` répond à cette question.
-- **Blame.** Le blame porte sur la révision enregistrée (`HEAD` ou
-  `--rev`) et sur le contenu actuel des fichiers. Un code généré hors du
-  dépôt, ou compilé depuis un autre répertoire, n'est pas attribué. Les
-  sous-modules ne sont pas gérés : le blame est fait dans le dépôt
-  principal, qui ne connaît pas leur contenu ligne par ligne.
-- **diff.** La comparaison porte sur des ensembles de clés : un simple
-  réordonnancement ou un appel répété plus souvent n'apparaît pas. Les
-  normalisations par défaut ne couvrent que les cas courants ; un
-  répertoire de build qui change d'une exécution à l'autre demande une
-  `--rule`.
-- **bisect.** Chaque commit est recompilé dans un worktree sous
-  `$TMPDIR`. Le build doit donc fonctionner depuis un checkout neuf, et le
-  temps de build domine. Après un `kill -9` de blametrace, un worktree
-  peut rester : `git worktree prune` le retire une fois le répertoire
-  temporaire supprimé.
-- **debuginfod.** Il est désactivé par défaut, pour qu'aucun accès réseau
-  ne se fasse en silence. `--debuginfod` l'autorise, pour symboliser des
-  bibliothèques système sans paquets de débogage.
+- **x86-64 only.** 32-bit (`int 0x80`) and x32 calls are ignored, with a
+  warning.
+- **Debug information is required.** A stripped binary is traced, but its
+  frames cannot be attributed: a warning says so. With `-O2`, an inlined
+  function is attributed to the line of its body, but the name shown is
+  that of the function that calls it. A frame may be missing after a tail
+  call optimization.
+- **Compiled languages only.** For Python, Node, the JVM, etc., the native
+  stack shows the interpreter and not your code.
+- **Traced calls.** Only `open`, `openat`, `connect`, `execve` and
+  `execveat` are traced, plus `unlink*` and `rename*` with `--extra`.
+  `openat2`, `sendto`, `bind`, `accept`, etc. are not.
+- **io_uring.** I/O submitted through an io_uring ring (including opens and
+  connections) escapes `ptrace`. blametrace reports it once per process, at
+  the first `io_uring_setup`: a warning on stderr, and a `"type":"warning"`
+  record in JSON.
+- **Attribution heuristic.** The blamed frame is the repository frame
+  closest to the call. If your code goes through an internal *wrapper* (for
+  example `xopen()`), all the opens are attributed to the wrapper. There is
+  no option to skip it yet.
+- **Cost.** By default, a seccomp-BPF filter stops the program only on the
+  traced calls (see [Performance](#performance)). Each traced call still
+  costs two stops and one stack unwinding.
+- **ptrace.** A program that is already traced, or that uses `ptrace`
+  itself (debuggers, sandboxes), cannot be traced. The seccomp filter
+  requires `no_new_privs`: setuid executables (`sudo`, `ping`…) do not get
+  their privileges, even if blametrace is run by root (except with
+  `--no-seccomp`). Without `PTRACE_SEIZE`, a `SIGSTOP` or a Ctrl-Z sent to
+  the traced program does not really suspend it (see DESIGN.md).
+- **Containers.** If a seccomp filter already in place (Docker's default
+  profile, for example) refuses a call, that attempt does not appear in the
+  trace. It does with `--no-seccomp`.
+- **Blame and origin.** The blame gives the last commit that changed the
+  line. After a rename or a style change, it is not the one that introduced
+  the behaviour; `bisect` answers that question.
+- **Blame.** The blame applies to the recorded revision (`HEAD` or `--rev`)
+  and to the current content of the files. Code generated outside the
+  repository, or compiled from another directory, is not attributed.
+  Submodules are not supported: the blame runs in the main repository,
+  which does not know their content line by line.
+- **diff.** The comparison works on sets of keys: a simple reordering, or a
+  call repeated more often, does not show up. The default normalizations
+  cover only the common cases; a build directory that changes from one run
+  to the next needs a `--rule`.
+- **bisect.** Each commit is rebuilt in a worktree under `$TMPDIR`. The
+  build must therefore work from a fresh checkout, and build time
+  dominates. After a `kill -9` of blametrace, a worktree may remain:
+  `git worktree prune` removes it once the temporary directory is deleted.
+- **debuginfod.** It is off by default, so that no network access happens
+  silently. `--debuginfod` allows it, to symbolize system libraries without
+  debug packages.
 
 ---
 

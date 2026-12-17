@@ -1,537 +1,516 @@
-# blametrace — décisions de conception
+# blametrace — design decisions
 
-Ce document note les choix techniques qui avaient plusieurs options
-raisonnables, l'option retenue et pourquoi.
+This document records the technical choices that had several reasonable
+options, the option chosen, and why.
 
 ## Tracer
 
-### Entrée et sortie des syscalls : `PTRACE_GET_SYSCALL_INFO`
+### Syscall entry and exit: `PTRACE_GET_SYSCALL_INFO`
 
-Options :
+Options:
 
-1. Alterner un booléen « dans un syscall » par tid à chaque arrêt
-   `SIGTRAP|0x80`, puis lire les registres avec `PTRACE_GETREGS`.
-2. Demander au noyau avec `PTRACE_GET_SYSCALL_INFO` (Linux ≥ 5.3).
+1. Flip an "in a syscall" boolean per tid at each `SIGTRAP|0x80` stop, then
+   read the registers with `PTRACE_GETREGS`.
+2. Ask the kernel with `PTRACE_GET_SYSCALL_INFO` (Linux ≥ 5.3).
 
-**Retenu : 2.** Le noyau indique lui-même s'il s'agit d'une entrée ou d'une
-sortie. On ne peut donc pas se désynchroniser, par exemple après un
-`execve`, un attachement en plein syscall ou un syscall redémarré. Le même
-appel donne aussi le numéro, les six arguments, la valeur de retour et
-l'architecture (`AUDIT_ARCH_X86_64`). Les syscalls 32 bits (`int 0x80`) et
-x32 sont ignorés, avec un avertissement unique. La structure est mise à
-zéro avant l'appel pour que valgrind, qui ne connaît pas cette requête, la
-considère comme initialisée.
+**Chosen: 2.** The kernel itself says whether the stop is an entry or an
+exit. We therefore cannot get out of sync, for example after an `execve`,
+an attachment in the middle of a syscall, or a restarted syscall. The same
+call also gives the number, the six arguments, the return value and the
+architecture (`AUDIT_ARCH_X86_64`). 32-bit (`int 0x80`) and x32 syscalls
+are ignored, with a single warning. The structure is zeroed before the call
+so that valgrind, which does not know this request, considers it
+initialized.
 
-### Arrêts filtrés par seccomp-BPF (mode par défaut)
+### Stops filtered by seccomp-BPF (default mode)
 
-Avec `PTRACE_SYSCALL`, le noyau arrête le programme deux fois par appel
-système (entrée et sortie), même pour les `read` et `write` qui ne nous
-intéressent pas. Par défaut, le fils installe donc un filtre seccomp-BPF
-juste avant `execvp`. Le filtre renvoie :
+With `PTRACE_SYSCALL`, the kernel stops the program twice per system call
+(entry and exit), even for the `read` and `write` calls that we do not care
+about. By default, the child therefore installs a seccomp-BPF filter just
+before `execvp`. The filter returns:
 
-- `SECCOMP_RET_TRACE` pour les syscalls interceptés, pour
-  `io_uring_setup`, et pour tout appel d'une autre ABI ;
-- `SECCOMP_RET_ALLOW` pour le reste, qui s'exécute sans aucun arrêt.
+- `SECCOMP_RET_TRACE` for the intercepted syscalls, for `io_uring_setup`,
+  and for any call from another ABI;
+- `SECCOMP_RET_ALLOW` for the rest, which runs without any stop.
 
-**Une seule source de vérité.** `bt_seccomp_build` génère le filtre à
-partir de la table de `syscalls.c`, celle du décodeur. Ajouter un appel à
-la table suffit. `unlink*` et `rename*` n'entrent dans le filtre qu'avec
+**A single source of truth.** `bt_seccomp_build` generates the filter from
+the table of `syscalls.c`, the one used by the decoder. Adding a call to
+the table is enough. `unlink*` and `rename*` are in the filter only with
 `--extra`.
 
-**Autres ABI.** Le filtre vérifie `arch` avant le numéro. Les appels i386
-et x32 (mêmes numéros avec le bit `0x40000000`) ne sont jamais confondus
-avec des appels x86-64, et ne passent pas en silence : ils arrivent au
-traceur, qui affiche le même avertissement que l'ancien mode. Ils ne sont
-pas bloqués, car un programme tracé doit se comporter comme d'habitude. Un
-programme 32 bits garde donc un arrêt par appel.
+**Other ABIs.** The filter checks `arch` before the number. i386 and x32
+calls (same numbers with bit `0x40000000`) are never confused with x86-64
+calls, and do not go by silently: they reach the tracer, which prints the
+same warning as the old mode. They are not blocked, because a traced
+program must behave as usual. A 32-bit program therefore still has one stop
+per call.
 
-**Côté traceur.** Les threads sont relancés avec `PTRACE_CONT`. Sur
-`PTRACE_EVENT_SECCOMP`, l'événement est décodé et la pile déroulée, puis le
-thread est relancé avec `PTRACE_SYSCALL` pour obtenir la valeur de retour.
-La règle est : `PTRACE_SYSCALL` tant qu'un appel est en attente de son
-retour, `PTRACE_CONT` sinon. Elle couvre aussi les arrêts intermédiaires :
-`PTRACE_EVENT_EXEC` d'un `execve` réussi, ou signal reçu pendant un
-`connect` bloquant. Cela suppose Linux ≥ 4.8, où l'arrêt seccomp vient
-après l'arrêt d'entrée ; `PTRACE_GET_SYSCALL_INFO` impose déjà 5.3.
+**Tracer side.** Threads are resumed with `PTRACE_CONT`. On
+`PTRACE_EVENT_SECCOMP`, the event is decoded and the stack unwound, then
+the thread is resumed with `PTRACE_SYSCALL` to get the return value. The
+rule is: `PTRACE_SYSCALL` as long as a call is waiting for its return,
+`PTRACE_CONT` otherwise. It also covers the intermediate stops:
+`PTRACE_EVENT_EXEC` of a successful `execve`, or a signal received during a
+blocking `connect`. This assumes Linux ≥ 4.8, where the seccomp stop comes
+after the entry stop; `PTRACE_GET_SYSCALL_INFO` already requires 5.3.
 
-**Ordre d'installation.** Le filtre est posé après le `SIGSTOP` initial,
-donc après `PTRACE_O_TRACESECCOMP`. Sans cette option, un
-`SECCOMP_RET_TRACE` ferait échouer l'appel avec `ENOSYS`. Si
-l'installation échoue, blametrace s'arrête avec un message qui propose
-`--no-seccomp`, plutôt que de produire une trace vide.
+**Installation order.** The filter is set after the initial `SIGSTOP`,
+hence after `PTRACE_O_TRACESECCOMP`. Without this option, a
+`SECCOMP_RET_TRACE` would make the call fail with `ENOSYS`. If the
+installation fails, blametrace stops with a message that suggests
+`--no-seccomp`, rather than producing an empty trace.
 
-**Conséquence de `NO_NEW_PRIVS`.** Un processus non privilégié ne peut
-installer un filtre qu'après `prctl(PR_SET_NO_NEW_PRIVS, 1)`. Ce réglage
-est hérité et irréversible : **les binaires setuid ou setgid (`sudo`,
-`ping`, `su`…) et les capabilities de fichiers n'obtiennent pas leurs
-privilèges sous blametrace.** Pour un utilisateur normal, rien ne change
-en pratique, car le noyau refuse déjà cette élévation à un processus
-tracé par un traceur non privilégié. La différence est visible quand
-blametrace est lancé par root : avec `--no-seccomp`, un binaire setuid
-garde son effet. Le programme tracé peut aussi observer `NoNewPrivs: 1` et
-`Seccomp: 2` dans `/proc/self/status`.
+**Consequence of `NO_NEW_PRIVS`.** An unprivileged process can install a
+filter only after `prctl(PR_SET_NO_NEW_PRIVS, 1)`. This setting is
+inherited and irreversible: **setuid or setgid binaries (`sudo`, `ping`,
+`su`…) and file capabilities do not get their privileges under
+blametrace.** For a normal user, nothing changes in practice, because the
+kernel already refuses this elevation to a process traced by an
+unprivileged tracer. The difference is visible when blametrace is run by
+root: with `--no-seccomp`, a setuid binary keeps its effect. The traced
+program can also observe `NoNewPrivs: 1` and `Seccomp: 2` in
+`/proc/self/status`.
 
-**Filtres empilés.** Quand plusieurs filtres seccomp s'appliquent, le noyau
-retient la réponse la plus restrictive, et `ERRNO` l'emporte sur `TRACE`.
-Si un filtre posé avant blametrace (profil Docker par défaut, systemd,
-sandbox) refuse un appel, le traceur n'est donc pas prévenu : cette
-tentative manque à la trace. Avec `--no-seccomp`, l'arrêt a lieu avant les
-filtres et la tentative est visible. `t_uring.sh` vérifie ce cas quand il
-se présente, ce qui arrive dans le conteneur de la CI. `ptrace` lui-même
-n'a besoin d'aucun privilège supplémentaire dans un conteneur Docker : le
-profil par défaut l'autorise depuis Linux 4.8.
+**Stacked filters.** When several seccomp filters apply, the kernel keeps
+the most restrictive answer, and `ERRNO` wins over `TRACE`. If a filter set
+before blametrace (Docker's default profile, systemd, a sandbox) refuses a
+call, the tracer is therefore not told: that attempt is missing from the
+trace. With `--no-seccomp`, the stop happens before the filters and the
+attempt is visible. `t_uring.sh` checks this case when it occurs, which it
+does in the CI container. `ptrace` itself needs no additional privilege in
+a Docker container: the default profile has allowed it since Linux 4.8.
 
-**Équivalence.** `--no-seccomp` garde l'ancien mode. `t_seccomp.sh`
-compare les traces JSON des deux modes octet par octet, après avoir
-neutralisé ce qui change à chaque exécution : horodatages, numéros de
-pid/tid et adresses (ASLR).
+**Equivalence.** `--no-seccomp` keeps the old mode. `t_seccomp.sh` compares
+the JSON traces of the two modes byte for byte, after neutralizing what
+changes at each run: timestamps, pid/tid numbers and addresses (ASLR).
 
-### `PTRACE_TRACEME` plutôt que `PTRACE_SEIZE`
+### `PTRACE_TRACEME` rather than `PTRACE_SEIZE`
 
-C'est imposé par le cahier des charges. Le fils fait `PTRACE_TRACEME`, puis
-`raise(SIGSTOP)` avant `execvp`, afin que le traceur pose ses options
+This is required by the specification. The child does `PTRACE_TRACEME`,
+then `raise(SIGSTOP)` before `execvp`, so that the tracer sets its options
 (`TRACESYSGOOD | TRACEEXEC | TRACECLONE | TRACEFORK | TRACEVFORK | EXITKILL`)
-avant l'exec. Sinon, l'exec produirait un `SIGTRAP` classique et les
-premiers threads ne seraient pas suivis.
+before the exec. Otherwise, the exec would produce a plain `SIGTRAP` and
+the first threads would not be followed.
 
-**Limite connue :** sans `SEIZE`, un *group-stop* (par exemple un
-`SIGSTOP` ou un Ctrl-Z envoyé au programme tracé) n'est pas maintenu. On le
-détecte (`PTRACE_GETSIGINFO` échoue avec `EINVAL`), mais la seule action
-possible est de relancer le thread. `PTRACE_SEIZE` + `PTRACE_LISTEN`
-corrigerait cela.
+**Known limit:** without `SEIZE`, a *group-stop* (for example a `SIGSTOP`
+or a Ctrl-Z sent to the traced program) is not maintained. It is detected
+(`PTRACE_GETSIGINFO` fails with `EINVAL`), but the only possible action is
+to resume the thread. `PTRACE_SEIZE` + `PTRACE_LISTEN` would fix this.
 
-### io_uring : un angle mort signalé
+### io_uring: a reported blind spot
 
-Un programme qui utilise io_uring dépose ses requêtes (`openat`, `connect`,
-`read`…) dans une mémoire partagée avec le noyau, qui les exécute sans
-appel système correspondant. Ni `ptrace` ni seccomp ne les voient. Une
-trace sans `connect` ne prouve donc rien pour un tel programme.
+A program that uses io_uring puts its requests (`openat`, `connect`,
+`read`…) in memory shared with the kernel, which executes them without a
+corresponding system call. Neither `ptrace` nor seccomp sees them. For such
+a program, a trace without `connect` therefore proves nothing.
 
-blametrace ne peut pas combler ce trou, mais il le signale : le premier
-`io_uring_setup` de chaque processus déclenche un avertissement sur stderr
-et, en JSON, `{"type":"warning","time","pid","tid","kind":"io_uring",
-"message"}`. `kind` est stable, `message` est destiné à l'humain.
+blametrace cannot close this gap, but it reports it: the first
+`io_uring_setup` of each process triggers a warning on stderr and, in JSON,
+`{"type":"warning","time","pid","tid","kind":"io_uring","message"}`.
+`kind` is stable, `message` is meant for humans.
 
-- L'avertissement part à l'entrée de l'appel. Il est donc aussi émis si
-  le noyau refuse ensuite la création de l'anneau (io_uring désactivé par
-  sysctl, par exemple) : mieux vaut un avertissement de trop qu'un angle
-  mort passé sous silence. Exception : un filtre seccomp extérieur qui
-  refuse l'appel (voir plus haut). L'anneau n'existe alors pas, et il n'y a
-  rien à signaler.
-- Un processus qui utilise un anneau hérité de son parent n'appelle pas
-  `io_uring_setup` : seul le parent est signalé.
-- `diff` et `bisect` ignorent ces enregistrements, qui ne sont pas des
-  comportements comparables.
+- The warning is emitted at the entry of the call. It is therefore also
+  emitted if the kernel then refuses to create the ring (io_uring disabled
+  by sysctl, for example): one warning too many is better than a silent
+  blind spot. Exception: an outer seccomp filter that refuses the call (see
+  above). The ring then does not exist, and there is nothing to report.
+- A process that uses a ring inherited from its parent does not call
+  `io_uring_setup`: only the parent is reported.
+- `diff` and `bisect` ignore these records, which are not comparable
+  behaviours.
 
-### Nouveaux threads et processus
+### New threads and processes
 
-Une tâche auto-attachée (clone/fork/vfork) commence par un arrêt `SIGSTOP`.
-Ce premier arrêt peut arriver *avant* l'événement `PTRACE_EVENT_CLONE` du
-parent. Tout tid inconnu renvoyé par `waitpid(-1, __WALL)` est donc
-enregistré à la volée, et son premier `SIGSTOP` est consommé. Le tgid de
-chaque tâche est lu dans `/proc/<tid>/status`. On ne le déduit pas du type
-d'événement, car `clone()` sans `CLONE_THREAD` peut produire un
-`PTRACE_EVENT_CLONE` pour un nouveau processus.
+An auto-attached task (clone/fork/vfork) starts with a `SIGSTOP` stop. This
+first stop can arrive *before* the `PTRACE_EVENT_CLONE` event of the
+parent. Any unknown tid returned by `waitpid(-1, __WALL)` is therefore
+registered on the fly, and its first `SIGSTOP` is consumed. The tgid of
+each task is read from `/proc/<tid>/status`. It is not deduced from the
+type of event, because `clone()` without `CLONE_THREAD` can produce a
+`PTRACE_EVENT_CLONE` for a new process.
 
-### `execve` depuis un thread qui n'est pas le leader
+### `execve` from a thread that is not the leader
 
-Le thread qui fait l'exec prend le tid du leader. `PTRACE_GETEVENTMSG` sur
-`PTRACE_EVENT_EXEC` donne l'ancien tid. L'événement `execve` en attente est
-transféré vers le tid du leader. Le syscall que le leader avait en cours ne
-se terminera jamais : il est émis avec le drapeau `BT_EV_NO_EXIT` (affiché
-`= ?`).
+The thread that does the exec takes the tid of the leader.
+`PTRACE_GETEVENTMSG` on `PTRACE_EVENT_EXEC` gives the old tid. The pending
+`execve` event is moved to the tid of the leader. The syscall that the
+leader had in progress will never end: it is emitted with the
+`BT_EV_NO_EXIT` flag (shown as `= ?`).
 
-### Signaux
+### Signals
 
-* Arrêt de livraison de signal : le signal est réinjecté tel quel au
-  `PTRACE_SYSCALL` suivant. Seuls les `SIGTRAP` produits par ptrace (arrêts
-  de syscall et événements) et le `SIGSTOP` initial des tâches
-  auto-attachées sont absorbés.
-* blametrace installe pour `SIGINT` et `SIGQUIT` un gestionnaire qui ne
-  fait rien, plutôt que `SIG_IGN`. Un Ctrl-C vise le programme tracé, qui
-  est dans le même groupe de processus. `SIG_IGN` serait hérité à travers
-  `execve`, alors qu'un gestionnaire est réinitialisé : le programme tracé
-  garde donc ses dispositions par défaut.
-* Le code de sortie de `blametrace run` est celui du programme tracé, ou
-  128 + signal s'il a été tué, comme dans un shell. Les erreurs propres à
-  blametrace donnent 255, et les erreurs d'usage donnent 2.
+* Signal-delivery stop: the signal is reinjected as is when the thread is
+  resumed. Only the `SIGTRAP`s produced by ptrace (syscall stops and
+  events) and the initial `SIGSTOP` of auto-attached tasks are absorbed.
+* For `SIGINT` and `SIGQUIT`, blametrace installs a handler that does
+  nothing, rather than `SIG_IGN`. A Ctrl-C is meant for the traced program,
+  which is in the same process group. `SIG_IGN` would be inherited through
+  `execve`, whereas a handler is reset: the traced program therefore keeps
+  its default dispositions.
+* The exit status of `blametrace run` is that of the traced program, or
+  128 + signal if it was killed, as in a shell. Errors of blametrace itself
+  give 255, and usage errors give 2.
 
-### Lecture de la mémoire du programme tracé
+### Reading the memory of the traced program
 
-`process_vm_readv` échoue en bloc si un iovec chevauche une page non
-mappée. La lecture se fait donc page par page : une chaîne qui se termine
-juste avant une page non mappée reste lisible. Une chaîne non terminée est
-renvoyée tronquée et marquée comme telle. Les chaînes sont limitées à
-4096 octets et `argv` à 64 entrées.
+`process_vm_readv` fails as a whole if an iovec overlaps an unmapped page.
+Reads are therefore done page by page: a string that ends just before an
+unmapped page can still be read. An unterminated string is returned
+truncated and marked as such. Strings are limited to 4096 bytes and `argv`
+to 64 entries.
 
-### Flags d'`open`
+### `open` flags
 
-Les valeurs sont celles du noyau x86-64, codées en dur. Sur 64 bits, la
-glibc définit `O_LARGEFILE` à 0, ce qui masquerait le bit s'il est présent
-dans l'argument brut. Les valeurs composées (`O_TMPFILE`, `O_SYNC`) sont
-testées avant leurs composantes. Le mode n'est affiché que si `O_CREAT` ou
-`O_TMPFILE` est présent, car sinon le registre contient une valeur sans
-signification.
+The values are those of the x86-64 kernel, hard-coded. On 64 bits, glibc
+defines `O_LARGEFILE` as 0, which would hide the bit if it is present in
+the raw argument. Composite values (`O_TMPFILE`, `O_SYNC`) are tested
+before their components. The mode is shown only if `O_CREAT` or `O_TMPFILE`
+is present, because otherwise the register contains a meaningless value.
 
-### Forme compacte des appels
+### Compact form of the calls
 
-La forme texte suit l'exemple du cahier des charges : `connect(127.0.0.1:8080)`
-masque le descripteur de socket, et `AT_FDCWD` est omis. La forme
-« normalisée », utilisée plus tard par `diff` et `bisect`, remplace tout
-autre descripteur par `<fd>`.
+The text form follows the example of the specification:
+`connect(127.0.0.1:8080)` hides the socket descriptor, and `AT_FDCWD` is
+omitted. The "normalized" form, used later by `diff` and `bisect`, replaces
+any other descriptor with `<fd>`.
 
-## Unwind et symbolisation
+## Unwinding and symbolization
 
-### Un `Dwfl` par processus, attaché sans ptrace
+### One `Dwfl` per process, attached without ptrace
 
-Chaque processus tracé (tgid) a son propre `Dwfl`, créé paresseusement au
-premier événement. On appelle `dwfl_linux_proc_report`, puis
-`dwfl_linux_proc_attach(dwfl, pid, true)` : blametrace est déjà le
-traceur et le thread est arrêté à l'entrée du syscall, donc libdwfl ne
-doit ni s'attacher ni se détacher. Le `Dwfl` est détruit après un `execve`
-réussi (`PTRACE_EVENT_EXEC`) et quand le dernier thread du processus
-disparaît.
+Each traced process (tgid) has its own `Dwfl`, created lazily at the first
+event. We call `dwfl_linux_proc_report`, then
+`dwfl_linux_proc_attach(dwfl, pid, true)`: blametrace is already the tracer
+and the thread is stopped at the entry of the syscall, so libdwfl must
+neither attach nor detach. The `Dwfl` is destroyed after a successful
+`execve` (`PTRACE_EVENT_EXEC`) and when the last thread of the process
+disappears.
 
-### Thread créé pendant l'unwind
+### Thread created during the unwinding
 
-Options :
+Options:
 
-1. Suspendre tout le processus pendant l'unwind.
-2. Ne dérouler que le thread arrêté.
+1. Suspend the whole process during the unwinding.
+2. Unwind only the stopped thread.
 
-**Retenu : 2.** On appelle seulement `dwfl_getthread_frames(dwfl, tid)`
-sur le thread arrêté au syscall, jamais `dwfl_getthreads`. Pour retrouver
-ce tid, libdwfl peut parcourir `/proc/<pid>/task`. Un thread créé pendant
-ce parcours peut y apparaître ou non, mais il n'est jamais touché : seuls
-les registres et la mémoire du tid arrêté sont lus. Le nouveau thread sera
-connu par `PTRACE_EVENT_CLONE` (ou par son premier arrêt s'il arrive
-avant). Les autres threads continuent de tourner. La pile du thread arrêté
-ne peut pas changer sous nos pieds, sauf si un autre thread écrit
-délibérément dedans, ce qui est un cas pathologique et accepté.
+**Chosen: 2.** We only call `dwfl_getthread_frames(dwfl, tid)` on the
+thread stopped at the syscall, never `dwfl_getthreads`. To find this tid,
+libdwfl may walk `/proc/<pid>/task`. A thread created during this walk may
+or may not appear in it, but it is never touched: only the registers and
+the memory of the stopped tid are read. The new thread will be known
+through `PTRACE_EVENT_CLONE` (or through its first stop if that comes
+first). The other threads keep running. The stack of the stopped thread
+cannot change under our feet, unless another thread deliberately writes to
+it, which is a pathological and accepted case.
 
-### Liste des modules périmée
+### Stale module list
 
-Le `Dwfl` d'un processus est créé à son premier événement, souvent un
-`openat` émis par ld.so, avant que la libc soit mappée. Plus tard, un
-`dlopen` ajoute aussi des modules. Quand une frame tombe hors de tout
-module connu, la liste est relue depuis `/proc/<pid>/maps` et la pile est
-déroulée à nouveau, une seule fois par événement. On fait un rapport
-complet (`dwfl_report_begin`) plutôt qu'un ajout (`dwfl_report_begin_add`),
-pour que les modules démappés disparaissent. Sinon, un nouveau mapping à
-une adresse recyclée entrerait en conflit avec un module périmé.
+The `Dwfl` of a process is created at its first event, often an `openat`
+issued by ld.so, before libc is mapped. Later, a `dlopen` also adds
+modules. When a frame falls outside any known module, the list is read
+again from `/proc/<pid>/maps` and the stack is unwound again, only once per
+event. We do a full report (`dwfl_report_begin`) rather than an addition
+(`dwfl_report_begin_add`), so that unmapped modules disappear. Otherwise, a
+new mapping at a recycled address would conflict with a stale module.
 
-### Événements du lanceur
+### Events of the launcher
 
-Entre le `fork` et l'`execve` du programme, le processus racine exécute
-encore le code de blametrace. Ses événements (l'`execve` initial) sont
-marqués `BT_EV_LAUNCHER` et ne sont pas déroulés. Sinon, ils seraient
-attribués aux sources de blametrace.
+Between the `fork` and the `execve` of the program, the root process is
+still running blametrace's own code. Its events (the initial `execve`) are
+marked `BT_EV_LAUNCHER` and are not unwound. Otherwise, they would be
+attributed to the sources of blametrace.
 
-### Clé du cache de symboles et PIE/ASLR
+### Symbol cache key and PIE/ASLR
 
-La clé est « chemin du module + build-id + adresse relative au début du
-module ». Elle ne dépend donc pas de l'adresse de chargement : un
-exécutable PIE chargé à une autre adresse, ou un processus forké, réutilise
-les entrées. Un binaire recompilé au même chemin change de build-id et ne
-réutilise pas d'anciennes entrées. Les adresses de retour (toutes les
-frames sauf la première) sont recherchées à `pc - 1`, l'instruction
-`call`, sinon on obtiendrait la ligne qui suit l'appel.
+The key is "module path + build-id + address relative to the start of the
+module". It therefore does not depend on the load address: a PIE executable
+loaded at another address, or a forked process, reuses the entries. A
+binary rebuilt at the same path gets a new build-id and does not reuse old
+entries. Return addresses (all the frames except the first) are looked up
+at `pc - 1`, the `call` instruction, otherwise we would get the line that
+follows the call.
 
-### Chemins source canoniques
+### Canonical source paths
 
-Le fichier d'une ligne DWARF est joint à `DW_AT_comp_dir` s'il est
-relatif, puis passé à `realpath`, avec un cache. Un projet compilé via un
-lien symbolique (gcc enregistre alors `$PWD` comme `comp_dir`) donne donc
-les mêmes chemins qu'un projet compilé directement. C'est la condition
-pour que l'attribution par préfixe de dépôt soit fiable.
+The file of a DWARF line is joined to `DW_AT_comp_dir` if it is relative,
+then passed to `realpath`, with a cache. A project built through a symbolic
+link (gcc then records `$PWD` as `comp_dir`) therefore gives the same paths
+as a project built directly. This is what makes attribution by repository
+prefix reliable.
 
-### debuginfod désactivé par défaut
+### debuginfod off by default
 
-libdwfl télécharge les informations de débogage manquantes si
-`DEBUGINFOD_URLS` est défini, ce qui est le cas par défaut sur Arch. Pour
-qu'une trace ne fasse jamais d'accès réseau implicite, blametrace retire
-cette variable de son propre environnement avant de créer le premier
-`Dwfl`. C'est fait après le `fork` du programme tracé, qui garde donc
-l'environnement de l'utilisateur. L'option `--debuginfod` réactive le
-téléchargement : les frames de la libc gagnent alors leurs noms internes,
-mais l'attribution, qui ne dépend que des sources du dépôt, n'en a pas
-besoin.
+libdwfl downloads missing debug information if `DEBUGINFOD_URLS` is set,
+which is the default on Arch. So that a trace never makes an implicit
+network access, blametrace removes this variable from its own environment
+before creating the first `Dwfl`. This is done after the `fork` of the
+traced program, which therefore keeps the user's environment. The
+`--debuginfod` option turns the download back on: the libc frames then get
+their internal names, but attribution, which depends only on the sources of
+the repository, does not need it.
 
-### Binaires strippés
+### Stripped binaries
 
-Si l'exécutable du programme tracé n'a pas de DWARF, blametrace affiche
-un avertissement unique. Il n'avertit pas pour les outils système que le
-programme lance (`/bin/true`, `sh`…), qui sont presque toujours strippés.
-Les événements sont tracés normalement, mais ne peuvent pas être attribués.
+If the executable of the traced program has no DWARF, blametrace prints a
+single warning. It does not warn about the system tools that the program
+starts (`/bin/true`, `sh`…), which are almost always stripped. The events
+are traced normally, but cannot be attributed.
 
-## Attribution et blame
+## Attribution and blame
 
-### Frame retenue
+### Retained frame
 
-On retient la frame la plus interne dont le fichier source canonique
-(après `realpath`) se trouve sous la racine canonique du dépôt
-(`git rev-parse --show-toplevel`, puis `realpath`) et qui a un numéro de
-ligne. La comparaison exige un séparateur : `/a/repo` ne correspond pas à
-`/a/repo2/x.c`. Si aucune frame ne correspond, la sortie affiche
-`<no frame in repo>`. C'est le cas des chargements faits par ld.so et de
-l'`execve` initial du lanceur.
+We keep the innermost frame whose canonical source file (after `realpath`)
+is under the canonical root of the repository
+(`git rev-parse --show-toplevel`, then `realpath`) and that has a line
+number. The comparison requires a separator: `/a/repo` does not match
+`/a/repo2/x.c`. If no frame matches, the output shows `<no frame in repo>`.
+This is the case for the loads done by ld.so and for the initial `execve`
+of the launcher.
 
-### Révision et lignes non committées : `--contents`
+### Revision and uncommitted lines: `--contents`
 
-Le cahier des charges demande à la fois un blame sur le `HEAD` enregistré
-au démarrage et l'affichage « Not Committed Yet » pour les lignes non
-committées. `git blame <rev> -- f` ne peut pas faire les deux : il annote
-la version committée de `f`, alors que les numéros de ligne DWARF sont
-ceux du fichier compilé, c'est-à-dire de l'arbre de travail.
+The specification asks both for a blame on the `HEAD` recorded at startup
+and for "Not Committed Yet" on uncommitted lines. `git blame <rev> -- f`
+cannot do both: it annotates the committed version of `f`, while the DWARF
+line numbers are those of the compiled file, that is, of the work tree.
 
-Options :
+Options:
 
-1. `git blame <HEAD> -- f` : numéros faux dès qu'une modification non
-   committée décale les lignes, et jamais de « Not Committed Yet ».
-2. `git blame -- f` (arbre de travail, sans révision) : les numéros sont
-   justes, mais l'historique part du `HEAD` courant, qui peut avoir bougé
-   pendant l'exécution.
-3. `git blame --porcelain -L n,n --contents <f> <HEAD enregistré> -- <f>`.
+1. `git blame <HEAD> -- f`: wrong numbers as soon as an uncommitted change
+   shifts the lines, and never "Not Committed Yet".
+2. `git blame -- f` (work tree, without a revision): the numbers are right,
+   but the history starts from the current `HEAD`, which may have moved
+   during the run.
+3. `git blame --porcelain -L n,n --contents <f> <recorded HEAD> -- <f>`.
 
-**Retenu : 3.** On annote le fichier tel qu'il est sur disque, en
-remontant l'historique depuis la révision enregistrée (validée par
-`git rev-parse --verify --end-of-options <rev>^{commit}`). Les lignes
-décalées par une modification non committée gardent leur commit d'origine.
-Les lignes modifiées reviennent avec le commit nul. Avec `--contents`, git
-nomme leur auteur `External file (--contents)` : blametrace les présente
-comme un `git blame` ordinaire, `Not Committed Yet`. Un fichier absent de
-la révision (nouveau, non suivi) donne `no such path` : toutes ses lignes
-sont non committées. `--rev` permet de choisir une autre révision.
+**Chosen: 3.** We annotate the file as it is on disk, going back through
+the history from the recorded revision (validated by
+`git rev-parse --verify --end-of-options <rev>^{commit}`). Lines shifted by
+an uncommitted change keep their original commit. Modified lines come back
+with the null commit. With `--contents`, git names their author
+`External file (--contents)`: blametrace presents them like an ordinary
+`git blame`, `Not Committed Yet`. A file that does not exist in the
+revision (new, untracked) gives `no such path`: all its lines are
+uncommitted. `--rev` selects another revision.
 
-Si les fichiers suivis diffèrent de la révision (`git diff --quiet <rev>`),
-un avertissement est affiché au démarrage.
+If the tracked files differ from the revision (`git diff --quiet <rev>`), a
+warning is printed at startup.
 
-**Limite :** blametrace ne peut pas savoir si le binaire a été compilé à
-partir de la version actuelle des sources. Un binaire périmé donne des
-numéros de ligne qui ne correspondent plus.
+**Limit:** blametrace cannot know whether the binary was built from the
+current version of the sources. A stale binary gives line numbers that no
+longer match.
 
-### Exécution de git
+### Running git
 
-Un seul module (`proc`) lance les programmes externes : `fork`, `execvp`
-avec un tableau d'arguments, stdin sur `/dev/null`, stdout et stderr lus
-ensemble avec `poll`, pour qu'aucun tube plein ne bloque. Un tube
-`O_CLOEXEC` remonte l'errno d'un `execvp` raté. `LC_ALL=C` est fixé dans
-le fils pour que les messages de git soient analysables. Il n'y a jamais
-de shell : un nom de fichier ou une révision ne peut pas être interprété.
-Les chemins passent après `--`, et les révisions après
+A single module (`proc`) starts external programs: `fork`, `execvp` with an
+array of arguments, stdin on `/dev/null`, stdout and stderr read together
+with `poll`, so that no full pipe can block. An `O_CLOEXEC` pipe reports
+the errno of a failed `execvp`. `LC_ALL=C` is set in the child so that
+git's messages can be parsed. There is never a shell: a file name or a
+revision cannot be interpreted. Paths come after `--`, and revisions after
 `--end-of-options`.
 
-L'appel est synchrone dans la boucle du traceur, et le fils git est
-récolté par son propre `waitpid(pid)` avant de rendre la main. Le
-`waitpid(-1, __WALL)` du traceur ne peut donc pas le voler. Les résultats
-sont mis en cache par (fichier, ligne), y compris les échecs, avec un
-avertissement unique par fichier.
+The call is synchronous in the tracer loop, and the git child is reaped by
+its own `waitpid(pid)` before returning. The `waitpid(-1, __WALL)` of the
+tracer therefore cannot steal it. Results are cached by (file, line),
+including failures, with a single warning per file.
 
-### Sans dépôt
+### Without a repository
 
-Si le dossier courant n'est pas un dépôt git, blametrace affiche un
-avertissement et trace sans attribution. Un `--repo` ou un `--rev`
-explicite invalide est une erreur d'usage (code 2). `--no-blame` désactive
-complètement git, pour un traçage brut plus rapide.
+If the current directory is not a git repository, blametrace prints a
+warning and traces without attribution. An explicit but invalid `--repo` or
+`--rev` is a usage error (status 2). `--no-blame` turns git off completely,
+for a faster raw trace.
 
-## Sortie JSON Lines
+## JSON Lines output
 
 ### Format
 
-Le fichier contient un objet JSON par ligne. La première ligne est
-`{"type":"meta",...}` (format, argv, dépôt, commit enregistré, état modifié
-ou non, heure de début). Chaque syscall donne un `{"type":"event",...}`.
-La dernière ligne est `{"type":"exit","status":N}`. Les consommateurs, dont
-`diff`, ignorent les types qu'ils ne connaissent pas.
+The file contains one JSON object per line. The first line is
+`{"type":"meta",...}` (format, argv, repository, recorded commit, whether
+the tree is modified, start time). Each syscall gives an
+`{"type":"event",...}`. The last line is `{"type":"exit","status":N}`.
+Consumers, including `diff`, ignore the types they do not know.
 
-Un événement contient : `seq`, `time` (ISO 8601 UTC, en microsecondes),
-`pid`, `tid`, `syscall`, `call` (forme texte), `signature` (forme
-normalisée, avec des descripteurs `<fd>`), `args` (objets `name`, `type`,
-`value`, et `raw` pour les entiers et les flags ; `sockaddr` est
-structuré), `ret`, `errno`, `flags` (`launcher`, `no_exit`,
-`unwind_partial`, `no_debuginfo`), `stack` (`pc`, `module`, `function`,
-`file`, `line`), `frame` (indice de la frame retenue), `location` (chemin
-relatif au dépôt, ligne, fonction) et `blame` (`commit`, `uncommitted`,
-`author`, `author_mail`, `author_time`, `author_tz`, `date`, `summary`,
-`orig_file`, `orig_line`). Une valeur absente vaut `null`, et la clé est
-toujours présente.
+An event contains: `seq`, `time` (ISO 8601 UTC, in microseconds), `pid`,
+`tid`, `syscall`, `call` (text form), `signature` (normalized form, with
+`<fd>` descriptors), `args` (objects with `name`, `type`, `value`, and
+`raw` for integers and flags; `sockaddr` is structured), `ret`, `errno`,
+`flags` (`launcher`, `no_exit`, `unwind_partial`, `no_debuginfo`), `stack`
+(`pc`, `module`, `function`, `file`, `line`), `frame` (index of the
+retained frame), `location` (path relative to the repository, line,
+function) and `blame` (`commit`, `uncommitted`, `boundary`, `author`,
+`author_mail`, `author_time`, `author_tz`, `date`, `summary`, `orig_file`,
+`orig_line`). A missing value is `null`, and the key is always present.
 
-### Chemins qui ne sont pas en UTF-8
+### Paths that are not UTF-8
 
-Un chemin Linux est une suite d'octets, alors qu'une chaîne JSON doit être
-en UTF-8.
+A Linux path is a sequence of bytes, while a JSON string must be UTF-8.
 
-Options :
+Options:
 
-1. Remplacer les octets invalides par U+FFFD : deux chemins distincts
-   peuvent alors devenir identiques, ce qui fausse `diff`.
-2. `\u00XX` : ambigu, car on ne distingue plus l'octet 0xE9 du caractère
-   « é ».
-3. *surrogateescape* (comme Python) : un octet invalide `XX` est écrit
-   `\udcXX`, un surrogate isolé que l'UTF-8 valide ne peut pas produire.
+1. Replace invalid bytes with U+FFFD: two different paths can then become
+   identical, which distorts `diff`.
+2. `\u00XX`: ambiguous, because the byte 0xE9 can no longer be told from
+   the character "é".
+3. *surrogateescape* (like Python): an invalid byte `XX` is written
+   `\udcXX`, a lone surrogate that valid UTF-8 cannot produce.
 
-**Retenu : 3.** L'aller-retour est exact avec le parseur de blametrace, et
-les parseurs tolérants comme `jq` remplacent ces caractères au lieu
-d'échouer.
+**Chosen: 3.** The round trip is exact with blametrace's parser, and
+tolerant parsers such as `jq` replace these characters instead of failing.
 
-### Parseur
+### Parser
 
-Le parseur est écrit à la main, en descente récursive, avec une profondeur
-limitée à 64. `\u0000` est refusé, car les chaînes sont des chaînes C. Les
-nombres entiers sont conservés exactement dans un `int64_t`. Il sert à
-`diff`, et à l'utilitaire de test `jsonl_query` qui valide chaque ligne et
-en extrait des champs pour les tests shell. On n'a ainsi besoin ni de `jq`
-ni de Python.
+The parser is written by hand, as a recursive descent, with a depth limited
+to 64. `\u0000` is refused, because the strings are C strings. Integers are
+kept exactly in an `int64_t`. It is used by `diff`, and by the
+`jsonl_query` test helper, which validates each line and extracts fields
+from it for the shell tests. This way we need neither `jq` nor Python.
 
 ## diff
 
-### Ce qu'est un « comportement »
+### What a "behaviour" is
 
-Chaque événement d'une trace est réduit à une **clé** : sa `signature`
-normalisée, suivie de ` = ok`, ` = ERRNO` ou ` = ?` (pas de retour observé).
-Chaque trace devient un ensemble de clés. On compte les occurrences, mais
-elles ne sont qu'affichées (`[xN]`).
+Each event of a trace is reduced to a **key**: its normalized `signature`,
+followed by ` = ok`, ` = ERRNO` or ` = ?` (no return observed). Each trace
+becomes a set of keys. Occurrences are counted, but only displayed
+(`[xN]`).
 
-Options écartées :
+Rejected options:
 
-- **Inclure la pile dans la clé.** Un simple refactoring (une fonction
-  renommée, des lignes déplacées) ferait alors apparaître des
-  « changements de comportement » qui n'en sont pas. La pile et le blame
-  restent des informations affichées, pas des critères de comparaison.
-- **Comparer des séquences** (un diff ordonné, à la LCS). Avec des threads
-  et des processus, l'ordre des syscalls varie d'une exécution à l'autre,
-  donc un diff ordonné serait bruité. Comparer des ensembles est stable ;
-  on ne voit pas les simples réordonnancements, ce qui est voulu.
-- **Inclure le nombre d'occurrences dans la clé.** Une boucle qui fait un
-  tour de plus ne doit pas compter comme un comportement nouveau.
+- **Including the stack in the key.** A simple refactoring (a renamed
+  function, moved lines) would then show "changes of behaviour" that are
+  not. The stack and the blame remain displayed information, not comparison
+  criteria.
+- **Comparing sequences** (an ordered diff, LCS-like). With threads and
+  processes, the order of the syscalls varies from one run to the next, so
+  an ordered diff would be noisy. Comparing sets is stable; simple
+  reorderings are not seen, which is intended.
+- **Including the number of occurrences in the key.** A loop that does one
+  more iteration must not count as a new behaviour.
 
-La valeur de retour exacte n'entre pas dans la clé : un fd 3 ou 4 ne
-compte pas, seul le succès ou l'erreur compte. `--ignore-result` retire
-aussi cette distinction.
+The exact return value is not part of the key: fd 3 or 4 does not matter,
+only success or the error does. `--ignore-result` removes this distinction
+too.
 
-### Normalisation
+### Normalization
 
-Les règles sont des paires `REGEX=>REMPLACEMENT` en ERE POSIX
-(`<regex.h>` de la libc, donc sans dépendance). Elles s'appliquent dans
-l'ordre, chacune à toutes les occurrences, avec la sémantique de
-`sed s///g`, correspondances vides comprises. Dans le remplacement,
-`\1`..`\9` et `\\` sont reconnus. Une référence à un groupe inexistant
-est refusée dès le chargement.
+The rules are `REGEX=>REPLACEMENT` pairs in POSIX ERE (`<regex.h>` from
+libc, so without a dependency). They are applied in order, each one to all
+the occurrences, with the semantics of `sed s///g`, including empty
+matches. In the replacement, `\1`..`\9` and `\\` are recognized. A
+reference to a group that does not exist is refused at load time.
 
-Règles par défaut (désactivables avec `--no-default-rules`) :
+Default rules (turned off with `--no-default-rules`):
 
-| motif | devient |
+| pattern | becomes |
 |---|---|
 | `/proc/1234/...` | `/proc/<pid>/...` |
-| `/tmp/xxx`, `/var/tmp/xxx` (premier composant) | `/tmp/<tmp>` |
-| port 32768–65535 à la fin d'un `connect(...)` | `<eport>` |
+| `/tmp/xxx`, `/var/tmp/xxx` (first component) | `/tmp/<tmp>` |
+| port 32768–65535 at the end of a `connect(...)` | `<eport>` |
 
-Les descripteurs de fichiers sont déjà `<fd>` dans la `signature`, qui est
-produite par `run`. Le port n'est normalisé que dans `connect`, et en fin
-de signature : un nom de fichier comme `a:40000)` n'est pas touché. Les
-règles utilisateur passent après celles par défaut (`--rule`, répétable ;
-`--rules FICHIER`, une règle par ligne, `#` pour les commentaires).
+File descriptors are already `<fd>` in the `signature`, which is produced
+by `run`. The port is normalized only in `connect`, and at the end of the
+signature: a file name such as `a:40000)` is not touched. User rules come
+after the default ones (`--rule`, repeatable; `--rules FILE`, one rule per
+line, `#` for comments).
 
-### Sortie
+### Output
 
-Les ajouts sont listés dans l'ordre de leur première apparition dans B,
-avec la localisation et le **blame de B** , c'est-à-dire le
-dernier commit qui a modifié la ligne. Ce n'est pas forcément celui qui a
-introduit le comportement : si un appel inchangé reçoit un nouvel argument,
-seul `bisect` trouve l'origine. Les retraits viennent ensuite, dans l'ordre de
-A, avec seulement leur localisation dans A. Code de sortie : 0 si les
-comportements sont identiques, 1 s'il y a des différences, 2 en cas
-d'erreur, comme `diff(1)`. Le résumé « N added, M removed » est écrit sur
-stderr pour que stdout reste exploitable. `--json` produit une ligne
-`{"change","key","syscall","call","errno","count","location","blame"}`
-par différence.
+Additions are listed in the order of their first appearance in B, with the
+location and the **blame of B**, that is, the last commit that changed the
+line. It is not necessarily the one that introduced the behaviour: if an
+unchanged call receives a new argument, only `bisect` finds the origin.
+Removals come next, in the order of A, with only their location in A. Exit
+status: 0 if the behaviours are identical, 1 if there are differences, 2 on
+error, like `diff(1)`. The "N added, M removed" summary is written to
+stderr so that stdout remains usable by other programs. `--json` produces
+one line
+`{"change","key","syscall","call","errno","count","location","blame"}` per
+difference.
 
 ## bisect
 
-### Isolation : un worktree temporaire
+### Isolation: a temporary worktree
 
-`git bisect` dans le checkout de l'utilisateur déplacerait son HEAD et
-pourrait écraser des fichiers non commités. Un `git clone` temporaire
-serait isolé mais coûteux, et ne verrait pas les commits non poussés
-d'autres branches. **Retenu :** `git worktree add --detach` dans
-`$TMPDIR/blametrace-bisect.XXXXXX/worktree` (`mkdtemp`). Les objets sont
-partagés, la création est quasi instantanée, et l'état de bisect
-(`refs/bisect/*`, `BISECT_LOG`) est propre au worktree : le checkout et
-le HEAD de l'utilisateur ne bougent pas, ce que le test vérifie.
+`git bisect` in the user's checkout would move its HEAD and could overwrite
+uncommitted files. A temporary `git clone` would be isolated but expensive,
+and would not see the unpushed commits of other branches. **Chosen:**
+`git worktree add --detach` in
+`$TMPDIR/blametrace-bisect.XXXXXX/worktree` (`mkdtemp`). The objects are
+shared, the creation is almost instantaneous, and the bisect state
+(`refs/bisect/*`, `BISECT_LOG`) is private to the worktree: the user's
+checkout and HEAD do not move, which the test checks.
 
-Le programme est lancé depuis le répertoire du worktree qui correspond au
-répertoire courant. Un chemin absolu vers un fichier du dépôt est
-transposé dans le worktree, pour ne pas tracer le binaire du checkout
-principal.
+The program is started from the directory of the worktree that corresponds
+to the current directory. An absolute path to a file of the repository is
+mapped to the worktree, so as not to trace the binary of the main checkout.
 
-### Le prédicat
+### The predicate
 
-`git bisect run` lance `blametrace __bisect-step CONFIG` sur chaque
-commit. CONFIG est un fichier JSON dans le répertoire temporaire, qui
-contient le build, la regex, l'argv, les règles de normalisation et le
-`LC_ALL` d'origine. On évite ainsi de faire transiter ces données par la
-ligne de commande que git passe à son shell. git cite chaque argument
-(`sq_quote`), et nos arguments sont nos propres chemins.
+`git bisect run` starts `blametrace __bisect-step CONFIG` on each commit.
+CONFIG is a JSON file in the temporary directory, which contains the build,
+the regex, the argv, the normalization rules and the original `LC_ALL`.
+This avoids passing these data through the command line that git hands to
+its shell. git quotes each argument (`sq_quote`), and our arguments are our
+own paths.
 
-Le prédicat :
+The predicate:
 
-1. lance le build avec `sh -c CMD`. C'est **la seule exception** à la
-   règle « pas de shell » : `--build` est une ligne de commande écrite par
-   l'utilisateur pour son propre build (`make -j8 && …`). L'exécuter via
-   `sh` est le contrat de l'option, comme `git bisect run` le fait
-   lui-même. Rien d'autre (révisions, chemins, regex) ne passe par un
-   shell. Si le build échoue → **125** (git saute le commit) ;
-2. trace le programme en appelant `run --json` dans le même processus.
-   La sortie du programme va dans un log, pour ne pas polluer celle de
-   git ;
-3. calcule pour chaque événement la clé de `diff`
-   (`signature normalisée = ok|ERRNO|?`) et y applique `--match`
-   (ERE POSIX). S'il y a une correspondance → **1** (bad), et l'événement
-   est enregistré pour le rapport ; sinon → **0** (good). Si la trace est
-   incomplète, ou en cas d'erreur interne → **128**, ce qui fait
-   abandonner `git bisect run`.
+1. runs the build with `sh -c CMD`. This is **the only exception** to the
+   "no shell" rule: `--build` is a command line written by the user for
+   their own build (`make -j8 && …`). Running it through `sh` is the
+   contract of the option, as `git bisect run` itself does. Nothing else
+   (revisions, paths, regex) goes through a shell. If the build fails →
+   **125** (git skips the commit);
+2. traces the program by calling `run --json` in the same process. The
+   output of the program goes to a log, so as not to pollute git's;
+3. computes the `diff` key of each event
+   (`normalized signature = ok|ERRNO|?`) and applies `--match` (POSIX ERE)
+   to it. If there is a match → **1** (bad), and the event is saved for the
+   report; otherwise → **0** (good). If the trace is incomplete, or on an
+   internal error → **128**, which makes `git bisect run` abort.
 
-`git` est lancé avec `LC_ALL=C` (`proc.c`), et le prédicat hérite de cet
-environnement. Il remet donc le `LC_ALL` de l'utilisateur avant le build
-et la trace : sans cela, le comportement observé pourrait changer, par
-exemple avec l'ouverture de `locale-archive`.
+`git` is started with `LC_ALL=C` (`proc.c`), and the predicate inherits
+this environment. It therefore restores the user's `LC_ALL` before the
+build and the trace: without this, the observed behaviour could change, for
+example with the opening of `locale-archive`.
 
-### Bornes vérifiées
+### Checked bounds
 
-Avant de bisecter, le prédicat est lancé sur `--bad` (le comportement doit
-y apparaître) puis sur `--good` (il ne doit pas y apparaître). Sans cette
-vérification, une regex fausse ou des bornes inversées donneraient une
-réponse sans aucun sens. Le coût est de deux builds de plus. Si une borne
-est fausse ou ne compile pas, le code de sortie est 1, avec un message
-explicite.
+Before bisecting, the predicate is run on `--bad` (the behaviour must occur
+there) then on `--good` (it must not occur there). Without this check, a
+wrong regex or swapped bounds would give a meaningless answer. The cost is
+two more builds. If a bound is wrong or does not build, the exit status is
+1, with an explicit message.
 
-### Lecture du résultat
+### Reading the result
 
-Le texte de git change selon les versions : « is the first bad commit »
-en 2.4x, « is the first 'bad' commit » en 2.5x. Le premier commit fautif
-est donc lu dans `refs/bisect/bad` du worktree, une fois
-`git bisect run` terminé avec succès. Seul le cas « il ne reste que des
-commits sautés » dépend du texte, pour afficher la liste des candidats
-(code de sortie 1).
+The text printed by git changes between versions: "is the first bad commit"
+in 2.4x, "is the first 'bad' commit" in 2.5x. The first bad commit is
+therefore read from `refs/bisect/bad` of the worktree, once
+`git bisect run` has ended successfully. Only the "there are only skipped
+commits left" case depends on the text, to print the list of candidates
+(exit status 1).
 
-### Nettoyage garanti
+### Guaranteed cleanup
 
-Le nettoyage (`git worktree remove --force`, ou à défaut `rm -rf` via
-`nftw` puis `git worktree prune`, puis suppression du répertoire
-temporaire) est fait sur tous les chemins de sortie. En cas de signal :
+The cleanup (`git worktree remove --force`, or failing that `rm -rf`
+through `nftw` then `git worktree prune`, then removal of the temporary
+directory) is done on all the exit paths. On a signal:
 
-- SIGINT, SIGTERM, SIGHUP et SIGQUIT sont interceptés pendant toute la
-  durée de vie du worktree ;
-- les enfants (git, et à travers lui le prédicat, `make` et le programme
-  tracé) sont lancés dans **leur propre groupe de processus**. Le
-  gestionnaire envoie SIGTERM à tout le groupe, ce qui ne laisse aucun
-  build orphelin écrire dans un worktree en cours de suppression. Le
-  traceur utilise `PTRACE_O_EXITKILL`, donc le programme tracé meurt avec
-  lui. Les signaux sont bloqués entre `fork()` et la publication du
-  groupe, pour qu'aucun signal ne passe entre les deux ;
-- après le nettoyage, blametrace se termine par le même signal
-  (`raise`), comme l'attend le shell appelant. Le code est 128+N.
+- SIGINT, SIGTERM, SIGHUP and SIGQUIT are caught during the whole lifetime
+  of the worktree;
+- the children (git, and through it the predicate, `make` and the traced
+  program) are started in **their own process group**. The handler sends
+  SIGTERM to the whole group, which leaves no orphan build writing to a
+  worktree that is being deleted. The tracer uses `PTRACE_O_EXITKILL`, so
+  the traced program dies with it. Signals are blocked between `fork()` and
+  the publication of the group, so that no signal slips in between;
+- after the cleanup, blametrace terminates with the same signal (`raise`),
+  as the calling shell expects. The status is 128+N.
 
-Un `kill -9` ne peut pas être intercepté. Dans ce cas, le worktree reste
-dans `$TMPDIR`, et `git worktree prune` le retire une fois le répertoire
-supprimé.
+A `kill -9` cannot be caught. In that case, the worktree stays in
+`$TMPDIR`, and `git worktree prune` removes it once the directory is
+deleted.
