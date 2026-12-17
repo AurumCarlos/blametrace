@@ -71,6 +71,16 @@ blametrace est lancé par root : avec `--no-seccomp`, un binaire setuid
 garde son effet. Le programme tracé peut aussi observer `NoNewPrivs: 1` et
 `Seccomp: 2` dans `/proc/self/status`.
 
+**Filtres empilés.** Quand plusieurs filtres seccomp s'appliquent, le noyau
+retient la réponse la plus restrictive, et `ERRNO` l'emporte sur `TRACE`.
+Si un filtre posé avant blametrace (profil Docker par défaut, systemd,
+sandbox) refuse un appel, le traceur n'est donc pas prévenu : cette
+tentative manque à la trace. Avec `--no-seccomp`, l'arrêt a lieu avant les
+filtres et la tentative est visible. `t_uring.sh` vérifie ce cas quand il
+se présente, ce qui arrive dans le conteneur de la CI. `ptrace` lui-même
+n'a besoin d'aucun privilège supplémentaire dans un conteneur Docker : le
+profil par défaut l'autorise depuis Linux 4.8.
+
 **Équivalence.** `--no-seccomp` garde l'ancien mode. `t_seccomp.sh`
 compare les traces JSON des deux modes octet par octet, après avoir
 neutralisé ce qui change à chaque exécution : horodatages, numéros de
@@ -103,9 +113,11 @@ et, en JSON, `{"type":"warning","time","pid","tid","kind":"io_uring",
 "message"}`. `kind` est stable, `message` est destiné à l'humain.
 
 - L'avertissement part à l'entrée de l'appel. Il est donc aussi émis si
-  le noyau refuse ensuite la création de l'anneau (io_uring désactivé, ou
-  bloqué dans un conteneur) : mieux vaut un avertissement de trop qu'un
-  angle mort passé sous silence.
+  le noyau refuse ensuite la création de l'anneau (io_uring désactivé par
+  sysctl, par exemple) : mieux vaut un avertissement de trop qu'un angle
+  mort passé sous silence. Exception : un filtre seccomp extérieur qui
+  refuse l'appel (voir plus haut). L'anneau n'existe alors pas, et il n'y a
+  rien à signaler.
 - Un processus qui utilise un anneau hérité de son parent n'appelle pas
   `io_uring_setup` : seul le parent est signalé.
 - `diff` et `bisect` ignorent ces enregistrements, qui ne sont pas des

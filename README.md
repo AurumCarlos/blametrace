@@ -18,6 +18,10 @@ openat("toy.conf", O_RDONLY) = 3  <- config.c:10 load_config()  <- 7f7897e "load
 connect(127.0.0.1:40697) = 0  <- net.c:23 send_metrics()  <- be2a798 "add telemetry" (Carol, 2024-06-15)
 ```
 
+La démo de [`demo/demo.sh`](demo/demo.sh) enchaîne `run`, `diff` et
+`bisect` sur un petit dépôt recréé à chaque fois. Son enregistrement se
+rejoue avec `asciinema play demo/demo.cast`.
+
 Deux modes s'appuient sur ces traces :
 
 - **`diff`** compare le *comportement* de deux exécutions (par exemple
@@ -440,6 +444,9 @@ avec `sh -c`.
   root (sauf avec `--no-seccomp`). Sans `PTRACE_SEIZE`, un `SIGSTOP` ou un
   Ctrl-Z envoyé au programme tracé ne le suspend pas vraiment (voir
   DESIGN.md).
+- **Conteneurs.** Si un filtre seccomp déjà en place (profil Docker par
+  défaut, par exemple) refuse un appel, cette tentative n'apparaît pas
+  dans la trace. Elle y est avec `--no-seccomp`.
 - **Blame et origine.** Le blame donne le dernier commit qui a modifié la
   ligne. Après un renommage ou un changement de style, ce n'est pas celui
   qui a introduit le comportement ; `bisect` répond à cette question.

@@ -56,8 +56,11 @@ q syscall args.0.value pid > "$TMP/rows"
 assert_no_grep "^execve	/bin/true	$main_pid\$" "$TMP/rows" "helper must be another pid"
 
 # Stack: retained frame index points at the attributed function.
-q syscall args.1.value frame stack.1.function stack.1.file stack.1.line stack.0.module > "$TMP/rows"
-assert_grep "^openat	toy\\.conf	1	load_config	$R/config\\.c	10	[^	]*/libc\\.so\\.6\$" "$TMP/rows"
+# (its index depends on the number of libc frames above the syscall)
+frame=$(q syscall args.1.value frame | sed -n 's/^openat	toy\.conf	//p')
+assert_grep '^[1-9]$' "$(echo "$frame" > "$TMP/frame"; echo "$TMP/frame")" "frame index"
+q syscall args.1.value frame "stack.$frame.function" "stack.$frame.file" "stack.$frame.line" stack.0.module > "$TMP/rows"
+assert_grep "^openat	toy\\.conf	$frame	load_config	$R/config\\.c	10	[^	]*/libc\\.so\\.6\$" "$TMP/rows"
 # Launcher execve: flagged, empty stack.
 q syscall flags.0 stack > "$TMP/rows"
 assert_grep '^execve	launcher	<array:0>$' "$TMP/rows"
@@ -80,7 +83,7 @@ touch "$bad"
 bt run --json --no-blame -o "$out" -- cat "$bad" > /dev/null 2>&1
 "$BT_JQ" "$out" || fail "invalid JSON with non-UTF-8 path"
 assert_grep '"bad\\udcffname"' "$out"
-assert_eq "$(q syscall args.1.value | grep "^openat	bad" | cut -f2)" "$bad" "non-UTF-8 round trip"
+assert_eq "$(q syscall args.1.value | grep -a "^openat	bad" | cut -f2)" "$bad" "non-UTF-8 round trip"
 
 # --json to stdout, without -o; no meta "repo" with --no-blame.
 bt run --json --no-blame -- true > "$TMP/stdout.jsonl" 2>/dev/null
