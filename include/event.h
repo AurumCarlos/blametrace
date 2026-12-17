@@ -76,6 +76,8 @@ enum {
     BT_EV_UNWIND_PARTIAL = 1u << 0, /* unwinding stopped early */
     BT_EV_NO_DEBUGINFO = 1u << 1,   /* a frame's module has no DWARF */
     BT_EV_NO_EXIT = 1u << 2,        /* task vanished before syscall exit */
+    BT_EV_LAUNCHER = 1u << 3,       /* issued by blametrace's own fork before
+                                       the traced program was exec'd */
 };
 
 typedef struct bt_event {

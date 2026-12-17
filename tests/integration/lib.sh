@@ -80,6 +80,18 @@ start_sink() {
     PORT=$(cat "$TMP/port")
 }
 
+# event_block ERE FILE: print the first event line matching ERE and the
+# indented stack lines that follow it (output of `run --stack`).
+event_block() {
+    # The regex goes through the environment: awk -v would interpret
+    # backslash escapes in it.
+    BLOCK_RE=$1 awk '
+        found && /^    / { print; next }
+        found { exit }
+        $0 ~ ENVIRON["BLOCK_RE"] { found = 1; print }
+    ' "$2"
+}
+
 # Extract the hash of a tag of the toy repo.
 rev_of() { # REPO TAG
     git -C "$1" rev-parse "$2^{commit}"

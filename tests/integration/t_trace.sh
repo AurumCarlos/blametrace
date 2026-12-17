@@ -38,7 +38,7 @@ assert_eq "$rc" 7 "exit code propagation"
 
 # Death by signal: 128 + signal number, like a shell.
 set +e
-bt run -o "$out" -- sh -c 'kill -TERM $$'
+bt run -o "$out" -- sh -c 'kill -TERM $$' 2>/dev/null
 rc=$?
 set -e
 assert_eq "$rc" 143 "killed by SIGTERM"
@@ -46,7 +46,7 @@ assert_eq "$rc" 143 "killed by SIGTERM"
 # A caught signal is not swallowed by the tracer (toy returns 3 otherwise),
 # also when sent from outside.
 set +e
-bt run -o "$out" -- sh -c 'trap "exit 42" USR1; kill -USR1 $$; sleep 5; exit 0'
+bt run -o "$out" -- sh -c 'trap "exit 42" USR1; kill -USR1 $$; sleep 5; exit 0' 2>/dev/null
 rc=$?
 set -e
 assert_eq "$rc" 42 "signal delivered to the tracee"
@@ -66,11 +66,11 @@ fi
 
 # --extra adds unlink/rename families.
 touch a
-bt run --extra -o "$out" -- mv a b
+bt run --extra -o "$out" -- mv a b 2>/dev/null
 assert_grep '^renameat2?\(.*"a".*"b".*\) = 0$|^rename\("a", "b"\) = 0$' "$out"
-bt run --extra -o "$out" -- rm b
+bt run --extra -o "$out" -- rm b 2>/dev/null
 assert_grep '^unlinkat?\(.*"b".*\) = 0$' "$out"
-bt run -o "$out" -- rm -f nothing-here
+bt run -o "$out" -- rm -f nothing-here 2>/dev/null
 assert_no_grep '^unlink' "$out" "unlink traced without --extra"
 
 # Usage errors.

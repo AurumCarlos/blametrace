@@ -14,6 +14,8 @@ typedef struct bt_output bt_output;
 
 /* path NULL means stdout. Returns NULL (after a warning) on failure. */
 bt_output *bt_output_open(const char *path, bt_format fmt, bt_color_mode color);
+/* Text format: print the whole symbolized stack under each event. */
+void bt_output_set_stack(bt_output *out, bool show_stack);
 void bt_output_event(bt_output *out, const bt_event *ev);
 /* Flushes and closes; returns -1 if any write failed. */
 int bt_output_close(bt_output *out);
