@@ -42,5 +42,6 @@ extern int mt_failures;
 /* Suites, one per test file. */
 void suite_decode(void);
 void suite_symbolize(void);
+void suite_blame(void);
 
 #endif

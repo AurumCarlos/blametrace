@@ -176,3 +176,73 @@ Si l'exécutable du programme tracé n'a pas de DWARF, blametrace affiche
 un avertissement unique. Il n'avertit pas pour les outils système que le
 programme lance (`/bin/true`, `sh`…), qui sont presque toujours strippés.
 Les événements sont tracés normalement, mais ne peuvent pas être attribués.
+
+## Attribution et blame
+
+### Frame retenue
+
+On retient la frame la plus interne dont le fichier source canonique
+(après `realpath`) se trouve sous la racine canonique du dépôt
+(`git rev-parse --show-toplevel`, puis `realpath`) et qui a un numéro de
+ligne. La comparaison exige un séparateur : `/a/repo` ne correspond pas à
+`/a/repo2/x.c`. Si aucune frame ne correspond, la sortie affiche
+`<no frame in repo>`. C'est le cas des chargements faits par ld.so et de
+l'`execve` initial du lanceur.
+
+### Révision et lignes non committées : `--contents`
+
+Le cahier des charges demande à la fois un blame sur le `HEAD` enregistré
+au démarrage et l'affichage « Not Committed Yet » pour les lignes non
+committées. `git blame <rev> -- f` ne peut pas faire les deux : il annote
+la version committée de `f`, alors que les numéros de ligne DWARF sont
+ceux du fichier compilé, c'est-à-dire de l'arbre de travail.
+
+Options :
+
+1. `git blame <HEAD> -- f` : numéros faux dès qu'une modification non
+   committée décale les lignes, et jamais de « Not Committed Yet ».
+2. `git blame -- f` (arbre de travail, sans révision) : les numéros sont
+   justes, mais l'historique part du `HEAD` courant, qui peut avoir bougé
+   pendant l'exécution.
+3. `git blame --porcelain -L n,n --contents <f> <HEAD enregistré> -- <f>`.
+
+**Retenu : 3.** On annote le fichier tel qu'il est sur disque, en
+remontant l'historique depuis la révision enregistrée (validée par
+`git rev-parse --verify --end-of-options <rev>^{commit}`). Les lignes
+décalées par une modification non committée gardent leur commit d'origine.
+Les lignes modifiées reviennent avec le commit nul. Avec `--contents`, git
+nomme leur auteur `External file (--contents)` : blametrace les présente
+comme un `git blame` ordinaire, `Not Committed Yet`. Un fichier absent de
+la révision (nouveau, non suivi) donne `no such path` : toutes ses lignes
+sont non committées. `--rev` permet de choisir une autre révision.
+
+Si les fichiers suivis diffèrent de la révision (`git diff --quiet <rev>`),
+un avertissement est affiché au démarrage.
+
+**Limite :** blametrace ne peut pas savoir si le binaire a été compilé à
+partir de la version actuelle des sources. Un binaire périmé donne des
+numéros de ligne qui ne correspondent plus.
+
+### Exécution de git
+
+Un seul module (`proc`) lance les programmes externes : `fork`, `execvp`
+avec un tableau d'arguments, stdin sur `/dev/null`, stdout et stderr lus
+ensemble avec `poll`, pour qu'aucun tube plein ne bloque. Un tube
+`O_CLOEXEC` remonte l'errno d'un `execvp` raté. `LC_ALL=C` est fixé dans
+le fils pour que les messages de git soient analysables. Il n'y a jamais
+de shell : un nom de fichier ou une révision ne peut pas être interprété.
+Les chemins passent après `--`, et les révisions après
+`--end-of-options`.
+
+L'appel est synchrone dans la boucle du traceur, et le fils git est
+récolté par son propre `waitpid(pid)` avant de rendre la main. Le
+`waitpid(-1, __WALL)` du traceur ne peut donc pas le voler. Les résultats
+sont mis en cache par (fichier, ligne), y compris les échecs, avec un
+avertissement unique par fichier.
+
+### Sans dépôt
+
+Si le dossier courant n'est pas un dépôt git, blametrace affiche un
+avertissement et trace sans attribution. Un `--repo` ou un `--rev`
+explicite invalide est une erreur d'usage (code 2). `--no-blame` désactive
+complètement git, pour un traçage brut plus rapide.

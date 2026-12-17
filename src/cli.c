@@ -5,6 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "attrib.h"
+#include "blame.h"
 #include "common.h"
 #include "output.h"
 #include "symbolize.h"
@@ -17,6 +19,9 @@ void bt_usage(void)
             "usage: blametrace run [options] -- program [args...]\n"
             "\n"
             "run options:\n"
+            "      --repo DIR        git repository to attribute to (default: .)\n"
+            "      --rev REV         revision to blame against (default: HEAD at start)\n"
+            "      --no-blame        raw trace: no attribution, no git\n"
             "  -o, --output FILE     write the trace to FILE instead of stdout\n"
             "      --color WHEN      auto (default), always or never\n"
             "      --depth N         maximum stack depth (default %d)\n"
@@ -30,7 +35,20 @@ void bt_usage(void)
 typedef struct {
     bt_output *out;
     bt_unwinder *unwinder;
+    bt_blamer *blamer; /* NULL: attribution disabled */
 } run_ctx;
+
+static void attribute(run_ctx *c, bt_event *ev)
+{
+    if (!c->blamer)
+        return;
+    const char *root = bt_blamer_root(c->blamer);
+    ev->chosen = bt_attrib_choose(ev, root);
+    if (ev->chosen >= 0) {
+        const bt_frame *f = &ev->frames[ev->chosen];
+        ev->blame = bt_blamer_line(c->blamer, bt_attrib_relpath(root, f->file), f->line);
+    }
+}
 
 static void on_entry(bt_event *ev, void *p)
 {
@@ -41,6 +59,7 @@ static void on_entry(bt_event *ev, void *p)
 static void on_event(bt_event *ev, void *p)
 {
     run_ctx *c = p;
+    attribute(c, ev);
     bt_output_event(c->out, ev);
 }
 
@@ -58,8 +77,11 @@ static void on_process_exit(pid_t pid, void *p)
 
 int bt_cmd_run(int argc, char **argv)
 {
-    enum { OPT_COLOR = 256, OPT_EXTRA, OPT_DEPTH, OPT_STACK, OPT_DEBUGINFOD };
+    enum { OPT_COLOR = 256, OPT_EXTRA, OPT_DEPTH, OPT_STACK, OPT_DEBUGINFOD, OPT_REPO, OPT_REV, OPT_NO_BLAME };
     static const struct option longopts[] = {
+        {"no-blame", no_argument, NULL, OPT_NO_BLAME},
+        {"repo", required_argument, NULL, OPT_REPO},
+        {"rev", required_argument, NULL, OPT_REV},
         {"output", required_argument, NULL, 'o'},
         {"color", required_argument, NULL, OPT_COLOR},
         {"depth", required_argument, NULL, OPT_DEPTH},
@@ -70,9 +92,10 @@ int bt_cmd_run(int argc, char **argv)
         {NULL, 0, NULL, 0},
     };
     const char *outpath = NULL;
+    const char *repo = NULL, *rev = NULL;
     bt_color_mode color = BT_COLOR_AUTO;
     long depth = BT_DEFAULT_DEPTH;
-    bool show_stack = false, debuginfod = false;
+    bool show_stack = false, debuginfod = false, no_blame = false;
     bt_tracer_opts topts;
     memset(&topts, 0, sizeof topts);
 
@@ -83,6 +106,15 @@ int bt_cmd_run(int argc, char **argv)
         switch (c) {
         case 'o':
             outpath = optarg;
+            break;
+        case OPT_REPO:
+            repo = optarg;
+            break;
+        case OPT_REV:
+            rev = optarg;
+            break;
+        case OPT_NO_BLAME:
+            no_blame = true;
             break;
         case OPT_COLOR:
             if (bt_color_mode_parse(optarg, &color) < 0) {
@@ -120,10 +152,39 @@ int bt_cmd_run(int argc, char **argv)
     }
 
     run_ctx ctx;
+    memset(&ctx, 0, sizeof ctx);
+    /* The revision is resolved once, before the program runs: commits
+     * made while it runs do not change the attribution. */
+    if (no_blame && (repo || rev)) {
+        bt_warn("--no-blame cannot be combined with --repo or --rev");
+        return BT_EXIT_USAGE;
+    }
+    if (!no_blame) {
+        char *err = NULL;
+        ctx.blamer = bt_blamer_open(repo ? repo : ".", rev, &err);
+        if (!ctx.blamer) {
+            if (repo || rev) {
+                bt_warn("%s", err);
+                free(err);
+                return BT_EXIT_USAGE;
+            }
+            bt_warn("warning: %s; events will not be attributed (use --repo)", err);
+            free(err);
+        } else if (bt_blamer_dirty(ctx.blamer)) {
+            bt_warn("warning: the work tree of %s differs from %.7s: modified lines are "
+                    "reported as \"" BT_NOT_COMMITTED "\"",
+                    bt_blamer_root(ctx.blamer), bt_blamer_commit(ctx.blamer));
+        }
+    }
+
     ctx.out = bt_output_open(outpath, BT_FMT_TEXT, color);
-    if (!ctx.out)
+    if (!ctx.out) {
+        bt_blamer_free(ctx.blamer);
         return BT_EXIT_INTERNAL;
+    }
     bt_output_set_stack(ctx.out, show_stack);
+    if (ctx.blamer)
+        bt_output_set_repo(ctx.out, bt_blamer_root(ctx.blamer));
     bt_symbolizer *sym = bt_symbolizer_new();
     ctx.unwinder = bt_unwinder_new((int)depth, debuginfod, sym);
 
@@ -138,6 +199,7 @@ int bt_cmd_run(int argc, char **argv)
     int oc = bt_output_close(ctx.out);
     bt_unwinder_free(ctx.unwinder);
     bt_symbolizer_free(sym);
+    bt_blamer_free(ctx.blamer);
     if (rc < 0 || oc < 0)
         return BT_EXIT_INTERNAL;
     return bt_wstatus_to_exit(wstatus);

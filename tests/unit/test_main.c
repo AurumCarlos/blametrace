@@ -11,6 +11,7 @@ int main(void)
     } suites[] = {
         {"decode", suite_decode},
         {"symbolize", suite_symbolize},
+        {"blame", suite_blame},
     };
     for (size_t i = 0; i < sizeof suites / sizeof suites[0]; i++) {
         int before = mt_failures;

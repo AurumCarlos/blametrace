@@ -16,6 +16,9 @@ typedef struct bt_output bt_output;
 bt_output *bt_output_open(const char *path, bt_format fmt, bt_color_mode color);
 /* Text format: print the whole symbolized stack under each event. */
 void bt_output_set_stack(bt_output *out, bool show_stack);
+/* Enable the attribution part of each line; root is the canonical
+ * repository top-level (copied). */
+void bt_output_set_repo(bt_output *out, const char *root);
 void bt_output_event(bt_output *out, const bt_event *ev);
 /* Flushes and closes; returns -1 if any write failed. */
 int bt_output_close(bt_output *out);
