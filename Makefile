@@ -1,0 +1,84 @@
+# blametrace - build, tests and sanitizer runs.
+#
+#   make            build build/blametrace
+#   make check      unit + integration tests
+#   make asan       rebuild in build/asan with ASan+UBSan and run make check
+#   make valgrind   run make check with blametrace under valgrind
+#   make clean
+
+CC         ?= gcc
+PKG_CONFIG ?= pkg-config
+BUILD      ?= build
+SAN_FLAGS  ?=
+RUNNER     ?=
+
+DW_CFLAGS := $(shell $(PKG_CONFIG) --cflags libdw 2>/dev/null)
+DW_LIBS   := $(shell $(PKG_CONFIG) --libs libdw 2>/dev/null || echo -ldw -lelf)
+
+WARN     := -Wall -Wextra -Werror
+CFLAGS   ?= -g
+BTCFLAGS := -std=c11 $(WARN) $(CFLAGS) -D_GNU_SOURCE -Iinclude $(DW_CFLAGS) $(SAN_FLAGS) -MMD -MP
+LDFLAGS  ?=
+BTLDFLAGS := $(LDFLAGS) $(SAN_FLAGS)
+
+SRCS      := $(wildcard src/*.c)
+LIB_SRCS  := $(filter-out src/main.c,$(SRCS))
+OBJS      := $(SRCS:src/%.c=$(BUILD)/obj/%.o)
+LIB_OBJS  := $(LIB_SRCS:src/%.c=$(BUILD)/obj/%.o)
+UNIT_SRCS := $(wildcard tests/unit/*.c)
+UNIT_OBJS := $(UNIT_SRCS:tests/unit/%.c=$(BUILD)/unit/%.o)
+
+BIN      := $(BUILD)/blametrace
+UNIT_BIN := $(BUILD)/test_unit
+SINK_BIN := $(BUILD)/tcp_sink
+
+.PHONY: all check unit integration asan valgrind clean
+
+all: $(BIN)
+
+$(BIN): $(OBJS)
+	$(CC) $(BTLDFLAGS) -o $@ $^ $(DW_LIBS)
+
+$(BUILD)/obj/%.o: src/%.c | $(BUILD)/obj
+	$(CC) $(BTCFLAGS) -c -o $@ $<
+
+$(BUILD)/unit/%.o: tests/unit/%.c | $(BUILD)/unit
+	$(CC) $(BTCFLAGS) -Itests/unit -c -o $@ $<
+
+$(UNIT_BIN): $(UNIT_OBJS) $(LIB_OBJS)
+	$(CC) $(BTLDFLAGS) -o $@ $^ $(DW_LIBS)
+
+# Test helper: not part of blametrace, never sanitized.
+$(SINK_BIN): tests/helpers/tcp_sink.c | $(BUILD)
+	$(CC) -std=c11 $(WARN) -g -D_GNU_SOURCE -o $@ $<
+
+$(BUILD) $(BUILD)/obj $(BUILD)/unit:
+	mkdir -p $@
+
+check: unit integration
+
+unit: $(UNIT_BIN)
+	$(RUNNER) ./$(UNIT_BIN)
+
+integration: $(BIN) $(SINK_BIN)
+	BT_BIN="$(abspath $(BIN))" BT_TCP_SINK="$(abspath $(SINK_BIN))" BT_RUNNER="$(RUNNER)" \
+	  sh tests/integration/run_all.sh
+
+asan:
+	ASAN_OPTIONS=detect_leaks=1:abort_on_error=0:exitcode=99 \
+	UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1:exitcode=99 \
+	  $(MAKE) BUILD=build/asan \
+	  SAN_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer" check
+
+# On Arch, valgrind needs ld.so symbols from debuginfod; a non-login shell
+# may not have DEBUGINFOD_URLS set.
+valgrind:
+	DEBUGINFOD_URLS="$${DEBUGINFOD_URLS:-$$(cat /etc/debuginfod/*.urls 2>/dev/null)}" \
+	$(MAKE) RUNNER="valgrind -q --error-exitcode=99 --leak-check=full \
+	  --show-leak-kinds=definite,indirect --errors-for-leak-kinds=definite,indirect \
+	  --trace-children=no" check
+
+clean:
+	rm -rf build
+
+-include $(OBJS:.o=.d) $(UNIT_OBJS:.o=.d)
