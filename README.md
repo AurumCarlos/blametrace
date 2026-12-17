@@ -1,5 +1,7 @@
 # blametrace
 
+[![CI](https://github.com/AurumCarlos/blametrace/actions/workflows/ci.yml/badge.svg)](https://github.com/AurumCarlos/blametrace/actions/workflows/ci.yml)
+
 **Un `git blame` des actions d'un programme.**
 
 `blametrace` lance un programme sous `ptrace` et intercepte ses appels
@@ -459,3 +461,9 @@ avec `sh -c`.
 - **debuginfod.** Il est désactivé par défaut, pour qu'aucun accès réseau
   ne se fasse en silence. `--debuginfod` l'autorise, pour symboliser des
   bibliothèques système sans paquets de débogage.
+
+---
+
+## Licence
+
+[MIT](LICENSE).

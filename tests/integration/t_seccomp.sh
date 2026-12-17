@@ -68,10 +68,11 @@ compare_modes uring --no-blame -- "$BT_URING"
 assert_grep '^\{"type":"warning",.*"kind":"io_uring"' "$TMP/uring.a"
 
 # Only the seccomp mode sets no_new_privs on the traced program.
-bt run --no-blame -- grep -E '^(NoNewPrivs|Seccomp):' /proc/self/status > "$TMP/status" 2>/dev/null
+bt run --no-blame -o "$TMP/trace" -- grep -E '^(NoNewPrivs|Seccomp):' /proc/self/status > "$TMP/status" 2>/dev/null
 assert_grep '^NoNewPrivs:[[:space:]]+1$' "$TMP/status"
 assert_grep '^Seccomp:[[:space:]]+2$' "$TMP/status"
-bt run --no-seccomp --no-blame -- grep -E '^(NoNewPrivs|Seccomp):' /proc/self/status > "$TMP/status" 2>/dev/null
-assert_grep '^NoNewPrivs:[[:space:]]+0$' "$TMP/status"
-assert_grep '^Seccomp:[[:space:]]+0$' "$TMP/status"
+bt run --no-seccomp --no-blame -o "$TMP/trace" -- grep -E '^(NoNewPrivs|Seccomp):' /proc/self/status > "$TMP/status" 2>/dev/null
+# (a container may already run everything under its own filter)
+grep -E '^(NoNewPrivs|Seccomp):' /proc/self/status > "$TMP/untraced"
+assert_eq "$(cat "$TMP/status")" "$(cat "$TMP/untraced")" "--no-seccomp must not change the privileges"
 exit 0

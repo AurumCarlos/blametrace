@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  ubuntu:
+    name: Ubuntu (check, asan)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update && sudo apt-get install -y libdw-dev elfutils pkg-config
+      - run: make -j4 check
+      - run: make -j4 asan
+
+  arch:
+    name: Arch Linux container (check)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # No extra privilege: Docker's default seccomp profile allows ptrace and
+    # process_vm_readv on Linux >= 4.8, and blametrace only traces its own
+    # children.
+    container: archlinux:latest
+    steps:
+      - run: pacman -Syu --noconfirm --needed base-devel git elfutils
+      - uses: actions/checkout@v7
+      - run: make -j4 check
+
+  valgrind:
+    name: Ubuntu (valgrind)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update && sudo apt-get install -y libdw-dev elfutils pkg-config valgrind libc6-dbg
+      - run: make -j4 valgrind
