@@ -92,3 +92,87 @@ La forme texte suit l'exemple du cahier des charges : `connect(127.0.0.1:8080)`
 masque le descripteur de socket, et `AT_FDCWD` est omis. La forme
 « normalisée », utilisée plus tard par `diff` et `bisect`, remplace tout
 autre descripteur par `<fd>`.
+
+## Unwind et symbolisation
+
+### Un `Dwfl` par processus, attaché sans ptrace
+
+Chaque processus tracé (tgid) a son propre `Dwfl`, créé paresseusement au
+premier événement. On appelle `dwfl_linux_proc_report`, puis
+`dwfl_linux_proc_attach(dwfl, pid, true)` : blametrace est déjà le
+traceur et le thread est arrêté à l'entrée du syscall, donc libdwfl ne
+doit ni s'attacher ni se détacher. Le `Dwfl` est détruit après un `execve`
+réussi (`PTRACE_EVENT_EXEC`) et quand le dernier thread du processus
+disparaît.
+
+### Thread créé pendant l'unwind
+
+Options :
+
+1. Suspendre tout le processus pendant l'unwind.
+2. Ne dérouler que le thread arrêté.
+
+**Retenu : 2.** On appelle seulement `dwfl_getthread_frames(dwfl, tid)`
+sur le thread arrêté au syscall, jamais `dwfl_getthreads`. Pour retrouver
+ce tid, libdwfl peut parcourir `/proc/<pid>/task`. Un thread créé pendant
+ce parcours peut y apparaître ou non, mais il n'est jamais touché : seuls
+les registres et la mémoire du tid arrêté sont lus. Le nouveau thread sera
+connu par `PTRACE_EVENT_CLONE` (ou par son premier arrêt s'il arrive
+avant). Les autres threads continuent de tourner. La pile du thread arrêté
+ne peut pas changer sous nos pieds, sauf si un autre thread écrit
+délibérément dedans, ce qui est un cas pathologique et accepté.
+
+### Liste des modules périmée
+
+Le `Dwfl` d'un processus est créé à son premier événement, souvent un
+`openat` émis par ld.so, avant que la libc soit mappée. Plus tard, un
+`dlopen` ajoute aussi des modules. Quand une frame tombe hors de tout
+module connu, la liste est relue depuis `/proc/<pid>/maps` et la pile est
+déroulée à nouveau, une seule fois par événement. On fait un rapport
+complet (`dwfl_report_begin`) plutôt qu'un ajout (`dwfl_report_begin_add`),
+pour que les modules démappés disparaissent. Sinon, un nouveau mapping à
+une adresse recyclée entrerait en conflit avec un module périmé.
+
+### Événements du lanceur
+
+Entre le `fork` et l'`execve` du programme, le processus racine exécute
+encore le code de blametrace. Ses événements (l'`execve` initial) sont
+marqués `BT_EV_LAUNCHER` et ne sont pas déroulés. Sinon, ils seraient
+attribués aux sources de blametrace.
+
+### Clé du cache de symboles et PIE/ASLR
+
+La clé est « chemin du module + build-id + adresse relative au début du
+module ». Elle ne dépend donc pas de l'adresse de chargement : un
+exécutable PIE chargé à une autre adresse, ou un processus forké, réutilise
+les entrées. Un binaire recompilé au même chemin change de build-id et ne
+réutilise pas d'anciennes entrées. Les adresses de retour (toutes les
+frames sauf la première) sont recherchées à `pc - 1`, l'instruction
+`call`, sinon on obtiendrait la ligne qui suit l'appel.
+
+### Chemins source canoniques
+
+Le fichier d'une ligne DWARF est joint à `DW_AT_comp_dir` s'il est
+relatif, puis passé à `realpath`, avec un cache. Un projet compilé via un
+lien symbolique (gcc enregistre alors `$PWD` comme `comp_dir`) donne donc
+les mêmes chemins qu'un projet compilé directement. C'est la condition
+pour que l'attribution par préfixe de dépôt soit fiable.
+
+### debuginfod désactivé par défaut
+
+libdwfl télécharge les informations de débogage manquantes si
+`DEBUGINFOD_URLS` est défini, ce qui est le cas par défaut sur Arch. Pour
+qu'une trace ne fasse jamais d'accès réseau implicite, blametrace retire
+cette variable de son propre environnement avant de créer le premier
+`Dwfl`. C'est fait après le `fork` du programme tracé, qui garde donc
+l'environnement de l'utilisateur. L'option `--debuginfod` réactive le
+téléchargement : les frames de la libc gagnent alors leurs noms internes,
+mais l'attribution, qui ne dépend que des sources du dépôt, n'en a pas
+besoin.
+
+### Binaires strippés
+
+Si l'exécutable du programme tracé n'a pas de DWARF, blametrace affiche
+un avertissement unique. Il n'avertit pas pour les outils système que le
+programme lance (`/bin/true`, `sh`…), qui sont presque toujours strippés.
+Les événements sont tracés normalement, mais ne peuvent pas être attribués.

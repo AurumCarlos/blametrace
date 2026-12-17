@@ -28,6 +28,7 @@ typedef struct {
     size_t n, cap;
     uint64_t seq;
     bool warned_compat;
+    pid_t launcher;      /* root process until its first successful exec */
 } tracer;
 
 static task *task_find(tracer *t, pid_t tid)
@@ -154,7 +155,11 @@ static void handle_syscall_stop(tracer *t, task *k)
         for (int i = 0; i < 6; i++)
             raw[i] = info.entry.args[i];
         bt_syscall_decode(d, k->tid, raw, ev);
-        if (t->opts->on_entry)
+        /* Before its exec, the root process still runs blametrace's code:
+         * its stack says nothing about the traced program. */
+        if (ev->pid == t->launcher)
+            ev->flags |= BT_EV_LAUNCHER;
+        else if (t->opts->on_entry)
             t->opts->on_entry(ev, t->opts->ctx);
         k->pending = ev;
     } else if (info.op == PTRACE_SYSCALL_INFO_EXIT) {
@@ -199,6 +204,8 @@ static void handle_event_stop(tracer *t, task *k, int event)
                 task_remove(t, former);
             }
         }
+        if (task_tgid(k) == t->launcher)
+            t->launcher = 0;
         if (t->opts->on_exec)
             t->opts->on_exec(task_tgid(k), t->opts->ctx);
         break;
@@ -304,6 +311,7 @@ int bt_trace_run(char *const argv[], const bt_tracer_opts *opts, int *wstatus)
     tracer t;
     memset(&t, 0, sizeof t);
     t.opts = opts;
+    t.launcher = child;
     task *root = task_add(&t, child);
     root->start_seen = true;
     root->tgid = child;

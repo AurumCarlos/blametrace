@@ -10,6 +10,7 @@ int main(void)
         void (*fn)(void);
     } suites[] = {
         {"decode", suite_decode},
+        {"symbolize", suite_symbolize},
     };
     for (size_t i = 0; i < sizeof suites / sizeof suites[0]; i++) {
         int before = mt_failures;

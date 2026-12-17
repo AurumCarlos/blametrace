@@ -12,8 +12,34 @@ struct bt_output {
     bool color;
     bt_format fmt;
     pid_t root;      /* pid of the first event: other pids are prefixed */
+    bool show_stack;
     bool failed;
 };
+
+void bt_output_set_stack(bt_output *o, bool show_stack)
+{
+    o->show_stack = show_stack;
+}
+
+static const char *base_name(const char *path)
+{
+    const char *s = strrchr(path, '/');
+    return s ? s + 1 : path;
+}
+
+static void format_stack(const bt_event *ev, strbuf *sb)
+{
+    for (size_t i = 0; i < ev->nframes; i++) {
+        const bt_frame *f = &ev->frames[i];
+        sb_addf(sb, "\n    #%-2zu 0x%016llx %s", i, (unsigned long long)f->pc, f->func ? f->func : "??");
+        if (f->file)
+            sb_addf(sb, " at %s:%d", f->file, f->line);
+        else if (f->module)
+            sb_addf(sb, " (%s)", base_name(f->module));
+    }
+    if (ev->flags & BT_EV_UNWIND_PARTIAL)
+        sb_adds(sb, "\n    (stack incomplete)");
+}
 
 #define C_RESET "\033[0m"
 #define C_BOLD "\033[1m"
@@ -95,6 +121,8 @@ void bt_output_event(bt_output *o, const bt_event *ev)
         o->root = ev->pid;
     strbuf sb = STRBUF_INIT;
     format_text(o, ev, &sb);
+    if (o->show_stack)
+        format_stack(ev, &sb);
     sb_addc(&sb, '\n');
     if (fwrite(sb.buf, 1, sb.len, o->f) != sb.len)
         o->failed = true;
