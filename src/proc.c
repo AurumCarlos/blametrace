@@ -28,14 +28,18 @@ static _Noreturn void child_fail(int errfd)
     _exit(127);
 }
 
-static void child_setup(int in, int out, int err, int errfd, const char *cwd)
+volatile sig_atomic_t bt_proc_child_pgrp;
+
+static void child_setup(int in, int out, int err, int errfd, const char *cwd, unsigned flags)
 {
+    if ((flags & BT_PROC_NEWPGRP) && setpgid(0, 0) < 0)
+        child_fail(errfd);
     if (dup2(in, STDIN_FILENO) < 0 || dup2(out, STDOUT_FILENO) < 0 || dup2(err, STDERR_FILENO) < 0)
         child_fail(errfd);
     if (cwd && chdir(cwd) < 0)
         child_fail(errfd);
     /* Stable, parseable messages from git. */
-    if (setenv("LC_ALL", "C", 1) < 0)
+    if (!(flags & BT_PROC_KEEP_ENV) && setenv("LC_ALL", "C", 1) < 0)
         child_fail(errfd);
 }
 
@@ -89,35 +93,64 @@ int bt_proc_run(const char *const argv[], const char *cwd, unsigned flags, bt_pr
     int devnull = -1;
     int rc = -1;
     bool capture = flags & BT_PROC_CAPTURE;
+    bool capture_err = capture && !(flags & BT_PROC_PASS_STDERR);
+    bool newpgrp = flags & BT_PROC_NEWPGRP;
+    sigset_t block, oldmask;
 
     devnull = open("/dev/null", O_RDWR | O_CLOEXEC);
     if (devnull < 0) {
         bt_warn_errno("open /dev/null");
         return -1;
     }
-    if ((capture && (pipe2(outp, O_CLOEXEC) < 0 || pipe2(errp, O_CLOEXEC) < 0)) ||
+    if ((capture && pipe2(outp, O_CLOEXEC) < 0) || (capture_err && pipe2(errp, O_CLOEXEC) < 0) ||
         pipe2(execp, O_CLOEXEC) < 0) {
         bt_warn_errno("pipe");
         goto out;
     }
 
     fflush(NULL); /* nothing buffered may be written twice */
+    if (newpgrp) {
+        /* No termination signal may slip in between fork() and the
+         * publication of the child's process group. */
+        sigemptyset(&block);
+        sigaddset(&block, SIGINT);
+        sigaddset(&block, SIGTERM);
+        sigaddset(&block, SIGHUP);
+        sigaddset(&block, SIGQUIT);
+        if (sigprocmask(SIG_BLOCK, &block, &oldmask) < 0) {
+            bt_warn_errno("sigprocmask");
+            goto out;
+        }
+    }
     pid_t pid = fork();
+    if (pid == 0) {
+        if (newpgrp && sigprocmask(SIG_SETMASK, &oldmask, NULL) < 0)
+            child_fail(execp[1]);
+        int o = STDOUT_FILENO, e = STDERR_FILENO;
+        if (capture)
+            o = outp[1];
+        if (capture_err)
+            e = errp[1];
+        if (!capture && (flags & BT_PROC_QUIET))
+            o = e = devnull;
+        child_setup(devnull, o, e, execp[1], cwd, flags);
+        execvp(argv[0], (char *const *)argv);
+        child_fail(execp[1]);
+    }
+    if (newpgrp) {
+        if (pid > 0) {
+            /* Also from the parent, so that the group exists before the
+             * handler may signal it (EACCES: the child already exec'd). */
+            if (setpgid(pid, pid) < 0 && errno != EACCES && errno != ESRCH)
+                bt_warn_errno("setpgid");
+            bt_proc_child_pgrp = pid;
+        }
+        if (sigprocmask(SIG_SETMASK, &oldmask, NULL) < 0)
+            bt_warn_errno("sigprocmask");
+    }
     if (pid < 0) {
         bt_warn_errno("fork");
         goto out;
-    }
-    if (pid == 0) {
-        int o = STDOUT_FILENO, e = STDERR_FILENO;
-        if (capture) {
-            o = outp[1];
-            e = errp[1];
-        } else if (flags & BT_PROC_QUIET) {
-            o = e = devnull;
-        }
-        child_setup(devnull, o, e, execp[1], cwd);
-        execvp(argv[0], (char *const *)argv);
-        child_fail(execp[1]);
     }
 
     close_fd(&outp[1]);
@@ -139,6 +172,8 @@ int bt_proc_run(const char *const argv[], const char *cwd, unsigned flags, bt_pr
     do
         w = waitpid(pid, &st, 0);
     while (w < 0 && errno == EINTR);
+    if (newpgrp)
+        bt_proc_child_pgrp = 0;
     if (w < 0) {
         bt_warn_errno("waitpid");
         sb_free(&out);

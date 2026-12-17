@@ -4,12 +4,19 @@
 #ifndef BT_PROC_H
 #define BT_PROC_H
 
+#include <signal.h>
 #include <stdbool.h>
 #include <stddef.h>
 
 enum {
     BT_PROC_CAPTURE = 1u << 0,  /* capture stdout and stderr (else inherited) */
     BT_PROC_QUIET = 1u << 1,    /* without CAPTURE: stdout/stderr to /dev/null */
+    BT_PROC_PASS_STDERR = 1u << 2, /* with CAPTURE: capture stdout only */
+    BT_PROC_KEEP_ENV = 1u << 3, /* do not force LC_ALL=C (default, for git) */
+    /* Run the child in a process group of its own, published in
+     * bt_proc_child_pgrp while it runs, so that a signal handler can
+     * terminate the whole tree it spawns (git bisect run, make, ...). */
+    BT_PROC_NEWPGRP = 1u << 4,
 };
 
 typedef struct {
@@ -35,5 +42,8 @@ int bt_proc_exit_code(const bt_proc_result *res);
  * succeeded, NULL otherwise. If errout is not NULL it receives the
  * captured stderr (malloc'd, trimmed) on failure. */
 char *bt_proc_output(const char *const argv[], const char *cwd, char **errout);
+
+/* Process group of the running BT_PROC_NEWPGRP child, 0 if none. */
+extern volatile sig_atomic_t bt_proc_child_pgrp;
 
 #endif

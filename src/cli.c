@@ -18,6 +18,8 @@ void bt_usage(void)
     fprintf(stderr,
             "usage: blametrace run [options] -- program [args...]\n"
             "       blametrace diff [options] A.jsonl B.jsonl   (diff --help)\n"
+            "       blametrace bisect --good REV --bad REV --match ERE [--build CMD] -- program [args...]\n"
+            "                                                   (bisect --help)\n"
             "\n"
             "run options:\n"
             "      --repo DIR        git repository to attribute to (default: .)\n"
