@@ -22,6 +22,7 @@ void bt_usage(void)
             "      --repo DIR        git repository to attribute to (default: .)\n"
             "      --rev REV         revision to blame against (default: HEAD at start)\n"
             "      --no-blame        raw trace: no attribution, no git\n"
+            "      --json            JSON Lines output: one object per event\n"
             "  -o, --output FILE     write the trace to FILE instead of stdout\n"
             "      --color WHEN      auto (default), always or never\n"
             "      --depth N         maximum stack depth (default %d)\n"
@@ -77,8 +78,10 @@ static void on_process_exit(pid_t pid, void *p)
 
 int bt_cmd_run(int argc, char **argv)
 {
-    enum { OPT_COLOR = 256, OPT_EXTRA, OPT_DEPTH, OPT_STACK, OPT_DEBUGINFOD, OPT_REPO, OPT_REV, OPT_NO_BLAME };
+    enum { OPT_COLOR = 256, OPT_EXTRA, OPT_DEPTH, OPT_STACK, OPT_DEBUGINFOD, OPT_REPO, OPT_REV, OPT_NO_BLAME,
+           OPT_JSON };
     static const struct option longopts[] = {
+        {"json", no_argument, NULL, OPT_JSON},
         {"no-blame", no_argument, NULL, OPT_NO_BLAME},
         {"repo", required_argument, NULL, OPT_REPO},
         {"rev", required_argument, NULL, OPT_REV},
@@ -96,6 +99,7 @@ int bt_cmd_run(int argc, char **argv)
     bt_color_mode color = BT_COLOR_AUTO;
     long depth = BT_DEFAULT_DEPTH;
     bool show_stack = false, debuginfod = false, no_blame = false;
+    bt_format fmt = BT_FMT_TEXT;
     bt_tracer_opts topts;
     memset(&topts, 0, sizeof topts);
 
@@ -115,6 +119,9 @@ int bt_cmd_run(int argc, char **argv)
             break;
         case OPT_NO_BLAME:
             no_blame = true;
+            break;
+        case OPT_JSON:
+            fmt = BT_FMT_JSON;
             break;
         case OPT_COLOR:
             if (bt_color_mode_parse(optarg, &color) < 0) {
@@ -177,7 +184,7 @@ int bt_cmd_run(int argc, char **argv)
         }
     }
 
-    ctx.out = bt_output_open(outpath, BT_FMT_TEXT, color);
+    ctx.out = bt_output_open(outpath, fmt, color);
     if (!ctx.out) {
         bt_blamer_free(ctx.blamer);
         return BT_EXIT_INTERNAL;
@@ -185,6 +192,9 @@ int bt_cmd_run(int argc, char **argv)
     bt_output_set_stack(ctx.out, show_stack);
     if (ctx.blamer)
         bt_output_set_repo(ctx.out, bt_blamer_root(ctx.blamer));
+    bt_output_meta(ctx.out, argv + optind, ctx.blamer ? bt_blamer_root(ctx.blamer) : NULL,
+                   ctx.blamer ? bt_blamer_commit(ctx.blamer) : NULL,
+                   ctx.blamer && bt_blamer_dirty(ctx.blamer));
     bt_symbolizer *sym = bt_symbolizer_new();
     ctx.unwinder = bt_unwinder_new((int)depth, debuginfod, sym);
 
@@ -196,6 +206,8 @@ int bt_cmd_run(int argc, char **argv)
 
     int wstatus = 0;
     int rc = bt_trace_run(argv + optind, &topts, &wstatus);
+    if (rc == 0)
+        bt_output_exit(ctx.out, bt_wstatus_to_exit(wstatus));
     int oc = bt_output_close(ctx.out);
     bt_unwinder_free(ctx.unwinder);
     bt_symbolizer_free(sym);

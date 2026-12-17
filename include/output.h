@@ -20,6 +20,16 @@ void bt_output_set_stack(bt_output *out, bool show_stack);
  * repository top-level (copied). */
 void bt_output_set_repo(bt_output *out, const char *root);
 void bt_output_event(bt_output *out, const bt_event *ev);
+
+/* JSON only (no-ops in text mode): first record describing the run, and
+ * last record with the exit status of the traced program. root and
+ * commit may be NULL (no attribution). */
+void bt_output_meta(bt_output *out, char *const argv[], const char *root, const char *commit,
+                    bool dirty);
+void bt_output_exit(bt_output *out, int exit_code);
+
+/* JSON form of one event (no trailing newline), also used by tests. */
+void bt_event_to_json(const bt_event *ev, const char *root, strbuf *sb);
 /* Flushes and closes; returns -1 if any write failed. */
 int bt_output_close(bt_output *out);
 

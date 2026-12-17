@@ -31,6 +31,7 @@ UNIT_OBJS := $(UNIT_SRCS:tests/unit/%.c=$(BUILD)/unit/%.o)
 BIN      := $(BUILD)/blametrace
 UNIT_BIN := $(BUILD)/test_unit
 SINK_BIN := $(BUILD)/tcp_sink
+JQ_BIN   := $(BUILD)/jsonl_query
 
 .PHONY: all check unit integration asan valgrind clean
 
@@ -52,6 +53,10 @@ $(UNIT_BIN): $(UNIT_OBJS) $(LIB_OBJS)
 $(SINK_BIN): tests/helpers/tcp_sink.c | $(BUILD)
 	$(CC) -std=c11 $(WARN) -g -D_GNU_SOURCE -o $@ $<
 
+# Test helper: validates JSON Lines with blametrace's own parser.
+$(JQ_BIN): tests/helpers/jsonl_query.c $(BUILD)/obj/json.o $(BUILD)/obj/common.o
+	$(CC) $(BTCFLAGS) $(BTLDFLAGS) -o $@ $^
+
 $(BUILD) $(BUILD)/obj $(BUILD)/unit:
 	mkdir -p $@
 
@@ -60,8 +65,9 @@ check: unit integration
 unit: $(UNIT_BIN)
 	$(RUNNER) ./$(UNIT_BIN)
 
-integration: $(BIN) $(SINK_BIN)
+integration: $(BIN) $(SINK_BIN) $(JQ_BIN)
 	BT_BIN="$(abspath $(BIN))" BT_TCP_SINK="$(abspath $(SINK_BIN))" BT_RUNNER="$(RUNNER)" \
+	BT_JQ="$(abspath $(JQ_BIN))" \
 	  sh tests/integration/run_all.sh
 
 asan:
