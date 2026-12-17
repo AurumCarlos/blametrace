@@ -90,6 +90,27 @@ détecte (`PTRACE_GETSIGINFO` échoue avec `EINVAL`), mais la seule action
 possible est de relancer le thread. `PTRACE_SEIZE` + `PTRACE_LISTEN`
 corrigerait cela.
 
+### io_uring : un angle mort signalé
+
+Un programme qui utilise io_uring dépose ses requêtes (`openat`, `connect`,
+`read`…) dans une mémoire partagée avec le noyau, qui les exécute sans
+appel système correspondant. Ni `ptrace` ni seccomp ne les voient. Une
+trace sans `connect` ne prouve donc rien pour un tel programme.
+
+blametrace ne peut pas combler ce trou, mais il le signale : le premier
+`io_uring_setup` de chaque processus déclenche un avertissement sur stderr
+et, en JSON, `{"type":"warning","time","pid","tid","kind":"io_uring",
+"message"}`. `kind` est stable, `message` est destiné à l'humain.
+
+- L'avertissement part à l'entrée de l'appel. Il est donc aussi émis si
+  le noyau refuse ensuite la création de l'anneau (io_uring désactivé, ou
+  bloqué dans un conteneur) : mieux vaut un avertissement de trop qu'un
+  angle mort passé sous silence.
+- Un processus qui utilise un anneau hérité de son parent n'appelle pas
+  `io_uring_setup` : seul le parent est signalé.
+- `diff` et `bisect` ignorent ces enregistrements, qui ne sont pas des
+  comportements comparables.
+
 ### Nouveaux threads et processus
 
 Une tâche auto-attachée (clone/fork/vfork) commence par un arrêt `SIGSTOP`.

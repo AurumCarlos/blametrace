@@ -379,8 +379,11 @@ avec `sh -c`.
   pile native montre l'interpréteur et pas votre code.
 - **Appels suivis.** Seuls `open`, `openat`, `connect`, `execve` et
   `execveat` sont suivis, plus `unlink*` et `rename*` avec `--extra`.
-  `openat2`, `sendto`, `bind`, `accept`, etc. ne le sont pas. Les
-  opérations passées par **io_uring** échappent totalement à `ptrace`.
+  `openat2`, `sendto`, `bind`, `accept`, etc. ne le sont pas.
+- **io_uring.** Les E/S soumises par un anneau io_uring (ouvertures et
+  connexions comprises) échappent à `ptrace`. blametrace le signale une
+  fois par processus, dès le premier `io_uring_setup` : un avertissement
+  sur stderr, et un enregistrement `"type":"warning"` en JSON.
 - **Heuristique d'attribution.** C'est la frame du dépôt la plus proche
   de l'appel qui est blâmée. Si votre code passe par un *wrapper* interne
   (par exemple `xopen()`), toutes les ouvertures sont attribuées au

@@ -75,6 +75,14 @@ static void on_exec(pid_t pid, void *p)
     bt_unwinder_forget(c->unwinder, pid);
 }
 
+static void on_io_uring(pid_t pid, pid_t tid, void *p)
+{
+    static const char message[] = "I/O going through io_uring is not visible";
+    run_ctx *c = p;
+    bt_warn("warning: process %d uses io_uring: %s", (int)pid, message);
+    bt_output_warning(c->out, pid, tid, "io_uring", message);
+}
+
 static void on_process_exit(pid_t pid, void *p)
 {
     run_ctx *c = p;
@@ -211,6 +219,7 @@ int bt_cmd_run(int argc, char **argv)
     topts.on_entry = on_entry;
     topts.on_event = on_event;
     topts.on_exec = on_exec;
+    topts.on_io_uring = on_io_uring;
     topts.on_process_exit = on_process_exit;
     topts.ctx = &ctx;
 

@@ -495,6 +495,33 @@ void bt_output_exit(bt_output *o, int exit_code)
     sb_free(&sb);
 }
 
+void bt_output_warning(bt_output *o, pid_t pid, pid_t tid, const char *kind, const char *message)
+{
+    if (o->fmt != BT_FMT_JSON)
+        return;
+    strbuf sb = STRBUF_INIT;
+    bt_jw w;
+    jw_init(&w, &sb);
+    jw_obj_begin(&w);
+    jw_key(&w, "type");
+    jw_str(&w, "warning");
+    struct timespec now;
+    clock_gettime(CLOCK_REALTIME, &now);
+    jw_key(&w, "time");
+    json_time(&w, &now);
+    jw_key(&w, "pid");
+    jw_int(&w, pid);
+    jw_key(&w, "tid");
+    jw_int(&w, tid);
+    jw_key(&w, "kind");
+    jw_str(&w, kind);
+    jw_key(&w, "message");
+    jw_str(&w, message);
+    jw_obj_end(&w);
+    write_line(o, &sb);
+    sb_free(&sb);
+}
+
 int bt_output_close(bt_output *o)
 {
     if (!o)
