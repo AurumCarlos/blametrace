@@ -6,6 +6,9 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "attrib.h"
+#include "blame.h"
+
 struct bt_output {
     FILE *f;
     bool owned;
@@ -13,12 +16,19 @@ struct bt_output {
     bt_format fmt;
     pid_t root;      /* pid of the first event: other pids are prefixed */
     bool show_stack;
+    char *repo;      /* attribution enabled when set */
     bool failed;
 };
 
 void bt_output_set_stack(bt_output *o, bool show_stack)
 {
     o->show_stack = show_stack;
+}
+
+void bt_output_set_repo(bt_output *o, const char *root)
+{
+    free(o->repo);
+    o->repo = root ? xstrdup(root) : NULL;
 }
 
 static const char *base_name(const char *path)
@@ -43,7 +53,11 @@ static void format_stack(const bt_event *ev, strbuf *sb)
 
 #define C_RESET "\033[0m"
 #define C_BOLD "\033[1m"
+#define C_DIM "\033[2m"
 #define C_RED "\033[31m"
+#define C_YELLOW "\033[33m"
+#define C_MAGENTA "\033[35m"
+#define C_CYAN "\033[36m"
 
 int bt_color_mode_parse(const char *s, bt_color_mode *out)
 {
@@ -113,6 +127,33 @@ static void format_text(bt_output *o, const bt_event *ev, strbuf *sb)
     else
         sb_adds(sb, sb_str(&ret));
     sb_free(&ret);
+
+    if (!o->repo)
+        return;
+    sb_adds(sb, "  <- ");
+    if (ev->chosen < 0 || (size_t)ev->chosen >= ev->nframes) {
+        paint(o, sb, C_DIM, "<no frame in repo>");
+        return;
+    }
+    const bt_frame *f = &ev->frames[ev->chosen];
+    strbuf loc = STRBUF_INIT;
+    sb_addf(&loc, "%s:%d %s()", bt_attrib_relpath(o->repo, f->file), f->line, f->func ? f->func : "??");
+    paint(o, sb, C_CYAN, sb_str(&loc));
+    sb_free(&loc);
+    sb_adds(sb, "  <- ");
+    const bt_blame *b = ev->blame;
+    if (!b) {
+        paint(o, sb, C_DIM, "<blame unavailable>");
+    } else if (b->uncommitted) {
+        paint(o, sb, C_MAGENTA, BT_NOT_COMMITTED);
+    } else {
+        char date[16];
+        bt_blame_date(b, date);
+        char hash[8];
+        snprintf(hash, sizeof hash, "%.7s", b->commit);
+        paint(o, sb, C_YELLOW, hash);
+        sb_addf(sb, " \"%s\" (%s, %s)", b->summary, b->author, date);
+    }
 }
 
 void bt_output_event(bt_output *o, const bt_event *ev)
@@ -143,6 +184,7 @@ int bt_output_close(bt_output *o)
         rc = -1;
     if (rc < 0)
         bt_warn_errno("error writing the trace");
+    free(o->repo);
     free(o);
     return rc;
 }
