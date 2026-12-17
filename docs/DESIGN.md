@@ -22,6 +22,60 @@ x32 sont ignorés, avec un avertissement unique. La structure est mise à
 zéro avant l'appel pour que valgrind, qui ne connaît pas cette requête, la
 considère comme initialisée.
 
+### Arrêts filtrés par seccomp-BPF (mode par défaut)
+
+Avec `PTRACE_SYSCALL`, le noyau arrête le programme deux fois par appel
+système (entrée et sortie), même pour les `read` et `write` qui ne nous
+intéressent pas. Par défaut, le fils installe donc un filtre seccomp-BPF
+juste avant `execvp`. Le filtre renvoie :
+
+- `SECCOMP_RET_TRACE` pour les syscalls interceptés, pour
+  `io_uring_setup`, et pour tout appel d'une autre ABI ;
+- `SECCOMP_RET_ALLOW` pour le reste, qui s'exécute sans aucun arrêt.
+
+**Une seule source de vérité.** `bt_seccomp_build` génère le filtre à
+partir de la table de `syscalls.c`, celle du décodeur. Ajouter un appel à
+la table suffit. `unlink*` et `rename*` n'entrent dans le filtre qu'avec
+`--extra`.
+
+**Autres ABI.** Le filtre vérifie `arch` avant le numéro. Les appels i386
+et x32 (mêmes numéros avec le bit `0x40000000`) ne sont jamais confondus
+avec des appels x86-64, et ne passent pas en silence : ils arrivent au
+traceur, qui affiche le même avertissement que l'ancien mode. Ils ne sont
+pas bloqués, car un programme tracé doit se comporter comme d'habitude. Un
+programme 32 bits garde donc un arrêt par appel.
+
+**Côté traceur.** Les threads sont relancés avec `PTRACE_CONT`. Sur
+`PTRACE_EVENT_SECCOMP`, l'événement est décodé et la pile déroulée, puis le
+thread est relancé avec `PTRACE_SYSCALL` pour obtenir la valeur de retour.
+La règle est : `PTRACE_SYSCALL` tant qu'un appel est en attente de son
+retour, `PTRACE_CONT` sinon. Elle couvre aussi les arrêts intermédiaires :
+`PTRACE_EVENT_EXEC` d'un `execve` réussi, ou signal reçu pendant un
+`connect` bloquant. Cela suppose Linux ≥ 4.8, où l'arrêt seccomp vient
+après l'arrêt d'entrée ; `PTRACE_GET_SYSCALL_INFO` impose déjà 5.3.
+
+**Ordre d'installation.** Le filtre est posé après le `SIGSTOP` initial,
+donc après `PTRACE_O_TRACESECCOMP`. Sans cette option, un
+`SECCOMP_RET_TRACE` ferait échouer l'appel avec `ENOSYS`. Si
+l'installation échoue, blametrace s'arrête avec un message qui propose
+`--no-seccomp`, plutôt que de produire une trace vide.
+
+**Conséquence de `NO_NEW_PRIVS`.** Un processus non privilégié ne peut
+installer un filtre qu'après `prctl(PR_SET_NO_NEW_PRIVS, 1)`. Ce réglage
+est hérité et irréversible : **les binaires setuid ou setgid (`sudo`,
+`ping`, `su`…) et les capabilities de fichiers n'obtiennent pas leurs
+privilèges sous blametrace.** Pour un utilisateur normal, rien ne change
+en pratique, car le noyau refuse déjà cette élévation à un processus
+tracé par un traceur non privilégié. La différence est visible quand
+blametrace est lancé par root : avec `--no-seccomp`, un binaire setuid
+garde son effet. Le programme tracé peut aussi observer `NoNewPrivs: 1` et
+`Seccomp: 2` dans `/proc/self/status`.
+
+**Équivalence.** `--no-seccomp` garde l'ancien mode. `t_seccomp.sh`
+compare les traces JSON des deux modes octet par octet, après avoir
+neutralisé ce qui change à chaque exécution : horodatages, numéros de
+pid/tid et adresses (ASLR).
+
 ### `PTRACE_TRACEME` plutôt que `PTRACE_SEIZE`
 
 C'est imposé par le cahier des charges. Le fils fait `PTRACE_TRACEME`, puis

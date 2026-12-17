@@ -36,6 +36,21 @@ const bt_syscall_desc *bt_syscall_lookup(long nr)
     return NULL;
 }
 
+size_t bt_syscall_count(void)
+{
+    return BT_ARRAY_LEN(table);
+}
+
+const bt_syscall_desc *bt_syscall_at(size_t i)
+{
+    return i < BT_ARRAY_LEN(table) ? &table[i] : NULL;
+}
+
+bool bt_syscall_enabled(const bt_syscall_desc *d, bool file_ops)
+{
+    return d->group == BT_GROUP_CORE || (d->group == BT_GROUP_FILE && file_ops);
+}
+
 const bt_syscall_desc *bt_syscall_by_name(const char *name)
 {
     for (size_t i = 0; i < BT_ARRAY_LEN(table); i++)

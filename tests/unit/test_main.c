@@ -14,6 +14,7 @@ int main(void)
         {"blame", suite_blame},
         {"json", suite_json},
         {"normalize", suite_normalize},
+        {"seccomp", suite_seccomp},
     };
     for (size_t i = 0; i < sizeof suites / sizeof suites[0]; i++) {
         int before = mt_failures;

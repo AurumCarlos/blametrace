@@ -45,5 +45,6 @@ void suite_symbolize(void);
 void suite_blame(void);
 void suite_json(void);
 void suite_normalize(void);
+void suite_seccomp(void);
 
 #endif

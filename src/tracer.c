@@ -10,6 +10,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "seccomp.h"
 #include "syscalls.h"
 
 #define AUDIT_ARCH_X86_64_ 0xC000003Eu
@@ -122,6 +123,37 @@ static void task_remove(tracer *t, pid_t tid)
     }
 }
 
+/* Syscall entry, seen either as a syscall-entry-stop (PTRACE_SYSCALL) or
+ * as a PTRACE_EVENT_SECCOMP stop (seccomp mode): same registers, same
+ * stack, same event. */
+static void syscall_entry(tracer *t, task *k, uint32_t arch, uint64_t nr, const uint64_t args[6])
+{
+    if (arch != AUDIT_ARCH_X86_64_ || (nr & X32_SYSCALL_BIT)) {
+        if (!t->warned_compat) {
+            bt_warn("task %d uses a 32-bit/x32 syscall ABI: not traced", (int)k->tid);
+            t->warned_compat = true;
+        }
+        return;
+    }
+    const bt_syscall_desc *d = bt_syscall_lookup((long)nr);
+    if (!d || !bt_syscall_enabled(d, t->opts->file_ops))
+        return;
+    flush_pending(t, k);
+    bt_event *ev = bt_event_new();
+    ev->seq = ++t->seq;
+    ev->tid = k->tid;
+    ev->pid = task_tgid(k);
+    clock_gettime(CLOCK_REALTIME, &ev->ts);
+    bt_syscall_decode(d, k->tid, args, ev);
+    /* Before its exec, the root process still runs blametrace's code:
+     * its stack says nothing about the traced program. */
+    if (ev->pid == t->launcher)
+        ev->flags |= BT_EV_LAUNCHER;
+    else if (t->opts->on_entry)
+        t->opts->on_entry(ev, t->opts->ctx);
+    k->pending = ev;
+}
+
 static void handle_syscall_stop(tracer *t, task *k)
 {
     struct __ptrace_syscall_info info;
@@ -135,33 +167,15 @@ static void handle_syscall_stop(tracer *t, task *k)
         return;
     }
     if (info.op == PTRACE_SYSCALL_INFO_ENTRY) {
-        if (info.arch != AUDIT_ARCH_X86_64_ || (info.entry.nr & X32_SYSCALL_BIT)) {
-            if (!t->warned_compat) {
-                bt_warn("task %d uses a 32-bit/x32 syscall ABI: not traced", (int)k->tid);
-                t->warned_compat = true;
-            }
-            return;
-        }
-        const bt_syscall_desc *d = bt_syscall_lookup((long)info.entry.nr);
-        if (!d || (d->group == BT_GROUP_FILE && !t->opts->file_ops))
-            return;
-        flush_pending(t, k);
-        bt_event *ev = bt_event_new();
-        ev->seq = ++t->seq;
-        ev->tid = k->tid;
-        ev->pid = task_tgid(k);
-        clock_gettime(CLOCK_REALTIME, &ev->ts);
-        uint64_t raw[6];
+        uint64_t args[6];
         for (int i = 0; i < 6; i++)
-            raw[i] = info.entry.args[i];
-        bt_syscall_decode(d, k->tid, raw, ev);
-        /* Before its exec, the root process still runs blametrace's code:
-         * its stack says nothing about the traced program. */
-        if (ev->pid == t->launcher)
-            ev->flags |= BT_EV_LAUNCHER;
-        else if (t->opts->on_entry)
-            t->opts->on_entry(ev, t->opts->ctx);
-        k->pending = ev;
+            args[i] = info.entry.args[i];
+        syscall_entry(t, k, info.arch, info.entry.nr, args);
+    } else if (info.op == PTRACE_SYSCALL_INFO_SECCOMP) {
+        uint64_t args[6];
+        for (int i = 0; i < 6; i++)
+            args[i] = info.seccomp.args[i];
+        syscall_entry(t, k, info.arch, info.seccomp.nr, args);
     } else if (info.op == PTRACE_SYSCALL_INFO_EXIT) {
         bt_event *ev = k->pending;
         if (!ev)
@@ -215,10 +229,17 @@ static void handle_event_stop(tracer *t, task *k, int event)
     }
 }
 
-static void resume(pid_t tid, int sig)
+/* In seccomp mode a task runs freely (PTRACE_CONT) until the filter stops
+ * it, except while one of its syscalls is pending: PTRACE_SYSCALL then
+ * gives exactly one more stop, the syscall-exit-stop with the return
+ * value (or the exec event first, for a successful execve). */
+static void resume(const tracer *t, const task *k, int sig)
 {
-    if (ptrace(PTRACE_SYSCALL, tid, NULL, (void *)(long)sig) < 0 && errno != ESRCH)
-        bt_warn_errno("PTRACE_SYSCALL(%d)", (int)tid);
+    bool syscall_stops = !t->opts->use_seccomp || k->pending;
+    int req = syscall_stops ? PTRACE_SYSCALL : PTRACE_CONT;
+    pid_t tid = k->tid;
+    if (ptrace(req, tid, NULL, (void *)(long)sig) < 0 && errno != ESRCH)
+        bt_warn_errno("%s(%d)", syscall_stops ? "PTRACE_SYSCALL" : "PTRACE_CONT", (int)tid);
 }
 
 int bt_wstatus_to_exit(int wstatus)
@@ -280,6 +301,13 @@ int bt_trace_run(char *const argv[], const bt_tracer_opts *opts, int *wstatus)
         /* Stop so that the tracer sets its options before execve. */
         if (raise(SIGSTOP) != 0)
             _exit(BT_EXIT_INTERNAL);
+        /* After the stop: PTRACE_O_TRACESECCOMP is set by now, so the
+         * first SECCOMP_RET_TRACE (the execve below) reaches the tracer
+         * instead of failing with ENOSYS. */
+        if (opts->use_seccomp && bt_seccomp_install(opts->file_ops) < 0) {
+            bt_warn_errno("cannot install the seccomp filter (use --no-seccomp)");
+            _exit(BT_EXIT_INTERNAL);
+        }
         execvp(argv[0], argv);
         int e = errno;
         bt_warn("cannot execute '%s': %s", argv[0], strerror(e));
@@ -301,6 +329,8 @@ int bt_trace_run(char *const argv[], const bt_tracer_opts *opts, int *wstatus)
     }
     long options = PTRACE_O_TRACESYSGOOD | PTRACE_O_TRACEEXEC | PTRACE_O_TRACECLONE |
                    PTRACE_O_TRACEFORK | PTRACE_O_TRACEVFORK | PTRACE_O_EXITKILL;
+    if (opts->use_seccomp)
+        options |= PTRACE_O_TRACESECCOMP;
     if (ptrace(PTRACE_SETOPTIONS, child, NULL, (void *)options) < 0) {
         bt_warn_errno("PTRACE_SETOPTIONS");
         kill(child, SIGKILL);
@@ -317,7 +347,7 @@ int bt_trace_run(char *const argv[], const bt_tracer_opts *opts, int *wstatus)
     root->tgid = child;
     struct sigaction old[2];
     install_handlers(old);
-    resume(child, 0);
+    resume(&t, root, 0);
 
     int root_status = 0;
     bool root_done = false;
@@ -343,7 +373,7 @@ int bt_trace_run(char *const argv[], const bt_tracer_opts *opts, int *wstatus)
         int sig = WSTOPSIG(st);
         int event = (st >> 16) & 0xff;
         int inject = 0;
-        if (sig == (SIGTRAP | 0x80)) {
+        if (sig == (SIGTRAP | 0x80) || (sig == SIGTRAP && event == PTRACE_EVENT_SECCOMP)) {
             handle_syscall_stop(&t, k);
         } else if (sig == SIGTRAP && event) {
             handle_event_stop(&t, k, event);
@@ -362,7 +392,7 @@ int bt_trace_run(char *const argv[], const bt_tracer_opts *opts, int *wstatus)
             }
         }
         k->start_seen = true;
-        resume(tid, inject);
+        resume(&t, k, inject);
     }
 
     while (t.n)

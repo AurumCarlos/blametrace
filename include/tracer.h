@@ -10,6 +10,10 @@
 
 typedef struct {
     bool file_ops; /* also trace the unlink and rename families (--extra) */
+    /* Stop only on the intercepted syscalls (seccomp-BPF filter installed
+     * in the child, PTRACE_CONT between them) rather than on every syscall
+     * entry and exit (PTRACE_SYSCALL, --no-seccomp). */
+    bool use_seccomp;
 
     /* Syscall entry: ev->args are decoded and ev->tid is stopped, so its
      * registers and stack can be inspected (used for unwinding). */

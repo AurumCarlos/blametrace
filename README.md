@@ -119,6 +119,7 @@ Le code de sortie de `blametrace run` est celui du programme tracé, ou
 | `--stack` | afficher toute la pile symbolisée de chaque appel |
 | `--depth N` | profondeur maximale de pile (défaut : 64) |
 | `--extra` | tracer aussi `unlink*` et `rename*` |
+| `--no-seccomp` | arrêter le programme à chaque appel système au lieu de filtrer avec seccomp-BPF (plus lent, sans `no_new_privs`) |
 | `--json` | sortie JSON Lines |
 | `-o FICHIER` | écrire la trace dans un fichier |
 | `--color auto\|always\|never` | couleurs (défaut : seulement vers un terminal ; `NO_COLOR` est respecté) |
@@ -275,6 +276,30 @@ compiler), 2 pour une erreur d'utilisation.
 
 ---
 
+## Performances
+
+`blametrace` installe un filtre seccomp-BPF dans le programme tracé : le
+noyau ne l'arrête que sur les appels suivis, et le reste s'exécute à
+vitesse normale. `--no-seccomp` garde l'ancien mode, qui arrête le
+programme à l'entrée et à la sortie de chaque appel système. Les deux
+modes produisent la même trace (vérifié par `t_seccomp.sh`).
+
+Mesure avec `make bench` : 200 000 `read` de 16 octets, 200 000 `getpid`
+et 100 `openat`, dont seuls les `openat` sont suivis.
+
+| mode | médiane de 7 exécutions | par rapport au natif |
+|---|---|---|
+| sans traçage | 35,9 ms | ×1,0 |
+| `--no-seccomp` | 21 585,6 ms | ×602 |
+| seccomp-BPF (défaut) | 56,0 ms | ×1,6 |
+
+Conditions : i7-12650H, Arch Linux sous **WSL2** (noyau 6.6.87.2), avec
+`--no-blame`. Ce programme est un cas extrême, car il ne fait que des
+appels système. Le coût d'un arrêt ptrace dépend aussi beaucoup de la
+machine : les rapports seront différents sur un Linux natif.
+
+---
+
 ## Architecture
 
 ```
@@ -299,6 +324,7 @@ Un `.h` par module dans `include/`, l'implémentation dans `src/` :
 |---|---|
 | `tracer` | boucle `ptrace` : fork/TRACEME/exec, options, entrées/sorties de syscalls via `PTRACE_GET_SYSCALL_INFO`, threads, fork/vfork/clone, exec, signaux |
 | `syscalls` | table des appels suivis (open, openat, connect, execve, execveat ; avec `--extra` : unlink*, rename*) et description de leurs arguments |
+| `seccomp` | filtre seccomp-BPF généré à partir de la table de `syscalls`, pour ne s'arrêter que sur les appels suivis |
 | `decode` | lecture de la mémoire du processus tracé (`process_vm_readv`) : chaînes, argv, `sockaddr` IPv4/IPv6/unix, flags d'`open`, noms d'errno |
 | `event` | événement (arguments, retour, pile, blame), formes texte et normalisée |
 | `unwind` | une session libdwfl par processus (`dwfl_linux_proc_attach`), modules rechargés après un exec ou un dlopen |
@@ -359,15 +385,16 @@ avec `sh -c`.
   de l'appel qui est blâmée. Si votre code passe par un *wrapper* interne
   (par exemple `xopen()`), toutes les ouvertures sont attribuées au
   wrapper. Pour l'instant, aucune option ne permet de l'ignorer.
-- **Coût.** `PTRACE_SYSCALL` arrête le programme à *chaque* appel
-  système, pas seulement aux appels suivis, et le déroulement de pile se
-  fait à chaque appel suivi. Il faut compter un ralentissement important
-  pour un programme très bavard en appels système. Un filtre seccomp
-  réduirait ce coût, mais il n'est pas implémenté.
+- **Coût.** Par défaut, un filtre seccomp-BPF n'arrête le programme que
+  sur les appels suivis (voir [Performances](#performances)). Chaque appel
+  suivi coûte encore deux arrêts et un déroulement de pile.
 - **ptrace.** Un programme déjà tracé, ou qui utilise lui-même `ptrace`
-  (débogueurs, sandboxes), ne peut pas être tracé. Un exécutable setuid
-  perd ses privilèges. Sans `PTRACE_SEIZE`, un `SIGSTOP` ou un Ctrl-Z
-  envoyé au programme tracé ne le suspend pas vraiment (voir DESIGN.md).
+  (débogueurs, sandboxes), ne peut pas être tracé. Le filtre seccomp
+  impose `no_new_privs` : les exécutables setuid (`sudo`, `ping`…)
+  n'obtiennent pas leurs privilèges, même si blametrace est lancé par
+  root (sauf avec `--no-seccomp`). Sans `PTRACE_SEIZE`, un `SIGSTOP` ou un
+  Ctrl-Z envoyé au programme tracé ne le suspend pas vraiment (voir
+  DESIGN.md).
 - **Blame.** Le blame porte sur la révision enregistrée (`HEAD` ou
   `--rev`) et sur le contenu actuel des fichiers. Un code généré hors du
   dépôt, ou compilé depuis un autre répertoire, n'est pas attribué. Les

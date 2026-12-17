@@ -4,6 +4,7 @@
 #   make check      unit + integration tests
 #   make asan       rebuild in build/asan with ASan+UBSan and run make check
 #   make valgrind   run make check with blametrace under valgrind
+#   make bench      tracing overhead: untraced, --no-seccomp, seccomp
 #   make clean
 
 CC         ?= gcc
@@ -32,8 +33,9 @@ BIN      := $(BUILD)/blametrace
 UNIT_BIN := $(BUILD)/test_unit
 SINK_BIN := $(BUILD)/tcp_sink
 JQ_BIN   := $(BUILD)/jsonl_query
+BENCH_BIN := $(BUILD)/bench_syscalls
 
-.PHONY: all check unit integration asan valgrind clean
+.PHONY: all check unit integration asan valgrind bench clean
 
 all: $(BIN)
 
@@ -52,6 +54,10 @@ $(UNIT_BIN): $(UNIT_OBJS) $(LIB_OBJS)
 # Test helper: not part of blametrace, never sanitized.
 $(SINK_BIN): tests/helpers/tcp_sink.c | $(BUILD)
 	$(CC) -std=c11 $(WARN) -g -D_GNU_SOURCE -o $@ $<
+
+# Benchmark workload (make bench).
+$(BENCH_BIN): tests/bench/syscalls.c | $(BUILD)
+	$(CC) -std=c11 $(WARN) -g -O2 -D_GNU_SOURCE -o $@ $<
 
 # Test helper: validates JSON Lines with blametrace's own parser.
 $(JQ_BIN): tests/helpers/jsonl_query.c $(BUILD)/obj/json.o $(BUILD)/obj/common.o
@@ -83,6 +89,9 @@ valgrind:
 	$(MAKE) RUNNER="valgrind -q --error-exitcode=99 --leak-check=full \
 	  --show-leak-kinds=definite,indirect --errors-for-leak-kinds=definite,indirect \
 	  --trace-children=no" check
+
+bench: $(BIN) $(BENCH_BIN)
+	BT_BIN="$(abspath $(BIN))" BT_BENCH="$(abspath $(BENCH_BIN))" bash tests/bench/run.sh
 
 clean:
 	rm -rf build
