@@ -57,7 +57,7 @@ assert_no_grep "^execve	/bin/true	$main_pid\$" "$TMP/rows" "helper must be anoth
 
 # Stack: retained frame index points at the attributed function.
 q syscall args.1.value frame stack.1.function stack.1.file stack.1.line stack.0.module > "$TMP/rows"
-assert_grep "^openat	toy\\.conf	1	load_config	$R/config\\.c	10	/usr/lib/libc\\.so\\.6\$" "$TMP/rows"
+assert_grep "^openat	toy\\.conf	1	load_config	$R/config\\.c	10	[^	]*/libc\\.so\\.6\$" "$TMP/rows"
 # Launcher execve: flagged, empty stack.
 q syscall flags.0 stack > "$TMP/rows"
 assert_grep '^execve	launcher	<array:0>$' "$TMP/rows"
@@ -86,5 +86,5 @@ assert_eq "$(q syscall args.1.value | grep "^openat	bad" | cut -f2)" "$bad" "non
 bt run --json --no-blame -- true > "$TMP/stdout.jsonl" 2>/dev/null
 "$BT_JQ" "$TMP/stdout.jsonl" || fail "invalid JSON on stdout"
 assert_eq "$("$BT_JQ" "$TMP/stdout.jsonl" repo | head -1)" null "repo with --no-blame"
-assert_no_grep $'\033' "$TMP/stdout.jsonl" "no colour codes in JSON"
+assert_no_grep "$(printf '\033')" "$TMP/stdout.jsonl" "no colour codes in JSON"
 exit 0
