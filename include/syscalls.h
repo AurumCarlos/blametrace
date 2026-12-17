@@ -4,6 +4,7 @@
 #define BT_SYSCALLS_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <sys/types.h>
 
@@ -32,6 +33,17 @@ typedef struct {
 /* NULL if nr is not a syscall blametrace knows about. */
 const bt_syscall_desc *bt_syscall_lookup(long nr);
 const bt_syscall_desc *bt_syscall_by_name(const char *name);
+
+/* Iteration over the table: the seccomp filter is generated from it, so
+ * the decoder and the kernel-side filter cannot disagree. */
+size_t bt_syscall_count(void);
+const bt_syscall_desc *bt_syscall_at(size_t i);
+/* Whether d is traced with these options (BT_GROUP_FILE needs --extra). */
+bool bt_syscall_enabled(const bt_syscall_desc *d, bool file_ops);
+
+/* Not decoded as an event, but watched (io_uring I/O is invisible to
+ * ptrace, so its use deserves a warning). */
+#define BT_NR_IO_URING_SETUP 425
 
 /* Fill ev->args from the raw register values, reading pointers from the
  * (stopped) tracee tid. */

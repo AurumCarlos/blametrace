@@ -31,6 +31,8 @@ void bt_usage(void)
             "      --depth N         maximum stack depth (default %d)\n"
             "      --stack           print the whole symbolized stack of each event\n"
             "      --extra           also trace unlink/unlinkat/rename/renameat/renameat2\n"
+            "      --no-seccomp      stop on every syscall (PTRACE_SYSCALL) instead of\n"
+            "                        filtering with seccomp-BPF (slower; no no_new_privs)\n"
             "      --debuginfod      let libdwfl download missing debug info\n"
             "  -h, --help            show this help\n",
             BT_DEFAULT_DEPTH);
@@ -82,7 +84,7 @@ static void on_process_exit(pid_t pid, void *p)
 int bt_cmd_run(int argc, char **argv)
 {
     enum { OPT_COLOR = 256, OPT_EXTRA, OPT_DEPTH, OPT_STACK, OPT_DEBUGINFOD, OPT_REPO, OPT_REV, OPT_NO_BLAME,
-           OPT_JSON };
+           OPT_JSON, OPT_NO_SECCOMP };
     static const struct option longopts[] = {
         {"json", no_argument, NULL, OPT_JSON},
         {"no-blame", no_argument, NULL, OPT_NO_BLAME},
@@ -94,6 +96,7 @@ int bt_cmd_run(int argc, char **argv)
         {"stack", no_argument, NULL, OPT_STACK},
         {"extra", no_argument, NULL, OPT_EXTRA},
         {"debuginfod", no_argument, NULL, OPT_DEBUGINFOD},
+        {"no-seccomp", no_argument, NULL, OPT_NO_SECCOMP},
         {"help", no_argument, NULL, 'h'},
         {NULL, 0, NULL, 0},
     };
@@ -105,6 +108,7 @@ int bt_cmd_run(int argc, char **argv)
     bt_format fmt = BT_FMT_TEXT;
     bt_tracer_opts topts;
     memset(&topts, 0, sizeof topts);
+    topts.use_seccomp = true;
 
     optind = 1;
     int c;
@@ -143,6 +147,9 @@ int bt_cmd_run(int argc, char **argv)
             break;
         case OPT_EXTRA:
             topts.file_ops = true;
+            break;
+        case OPT_NO_SECCOMP:
+            topts.use_seccomp = false;
             break;
         case OPT_DEBUGINFOD:
             debuginfod = true;
