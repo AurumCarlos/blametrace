@@ -19,9 +19,11 @@ check_frame() { # EVENT_RE FRAME_RE
     assert_grep "$2" "$TMP/block" "event '$1': no frame matching '$2'"
 }
 
-check_frame '^openat\("toy\.conf"' "^    #1  0x[0-9a-f]+ load_config at $R/config\\.c:10\$"
+# How many frames libc has above the syscall depends on its version (recent
+# ones add __syscall_cancel), and so does what is known about them.
+check_frame '^openat\("toy\.conf"' "^    #[1-9]  0x[0-9a-f]+ load_config at $R/config\\.c:10\$"
 check_frame '^openat\("toy\.conf"' "main at $R/main\\.c:21\$"
-check_frame '^openat\("toy\.conf"' "^    #0  0x[0-9a-f]+ __open64 \\(libc\\.so\\.6\\)\$"
+check_frame '^openat\("toy\.conf"' "^    #[0-9]  0x[0-9a-f]+ __open(64)? "
 check_frame '^connect\(' "send_metrics at $R/net\\.c:23\$"
 check_frame '^connect\(' "main at $R/main\\.c:22\$"
 # Child process (after fork, before exec).

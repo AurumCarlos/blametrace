@@ -63,9 +63,12 @@ assert_no_grep '"syscall":"(rename|unlink)' "$TMP/noextra.a"
 compare_modes killed --no-blame -- sh -c 'kill -TERM $$'
 assert_grep '^\{"type":"exit","status":143\}$' "$TMP/killed.a"
 
-# io_uring warnings: same records, at the same place.
-compare_modes uring --no-blame -- "$BT_URING"
-assert_grep '^\{"type":"warning",.*"kind":"io_uring"' "$TMP/uring.a"
+# io_uring warnings: same records, at the same place (unless an outer filter
+# refuses the syscall, see t_uring.sh).
+if ! "$BT_URING" --refused; then
+    compare_modes uring --no-blame -- "$BT_URING"
+    assert_grep '^\{"type":"warning",.*"kind":"io_uring"' "$TMP/uring.a"
+fi
 
 # Only the seccomp mode sets no_new_privs on the traced program.
 bt run --no-blame -o "$TMP/trace" -- grep -E '^(NoNewPrivs|Seccomp):' /proc/self/status > "$TMP/status" 2>/dev/null

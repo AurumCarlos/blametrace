@@ -78,6 +78,11 @@ static void test_filter_paths(void)
  * with ENOSYS: shows which syscalls the real kernel filter catches. */
 static int child_check(int file_ops)
 {
+    /* An outer filter (a container's) that refuses a syscall wins over
+     * SECCOMP_RET_TRACE: the refusal must then be unchanged. */
+    errno = 0;
+    long before = syscall(BT_NR_IO_URING_SETUP, 0, NULL);
+    int refused = before == -1 && errno == EPERM;
     if (bt_seccomp_install(file_ops) < 0)
         return 10;
     errno = 0;
@@ -86,7 +91,8 @@ static int child_check(int file_ops)
     if (syscall(SYS_getpid) <= 0)
         return 12;
     errno = 0;
-    if (syscall(BT_NR_IO_URING_SETUP, 0, NULL) != -1 || errno != ENOSYS)
+    if (syscall(BT_NR_IO_URING_SETUP, 0, NULL) != -1 ||
+        (errno != ENOSYS && !(refused && errno == EPERM)))
         return 13;
     errno = 0;
     long r = syscall(SYS_unlink, "/nonexistent/bt-seccomp-test");

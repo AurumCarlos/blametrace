@@ -3,7 +3,22 @@
 . "$(dirname "$0")/lib.sh"
 cd "$TMP"
 
-for mode in "" --no-seccomp; do
+# A filter that was there before blametrace's (Docker's default one, for
+# example) may refuse io_uring_setup. The kernel then applies that refusal
+# without telling the tracer: nothing to report in seccomp mode.
+refused=
+"$BT_URING" --refused && refused=yes
+
+if [ -n "$refused" ]; then
+    bt run --no-blame --json -o refused.jsonl -- "$BT_URING" 2> err ||
+        fail "the program must run normally (refused)"
+    assert_no_grep 'io_uring|"warning"' refused.jsonl
+    set -- --no-seccomp
+else
+    set -- "" --no-seccomp
+fi
+
+for mode in "$@"; do
     # shellcheck disable=SC2086
     bt run $mode --no-blame --json -o uring.jsonl -- "$BT_URING" 2> err ||
         fail "the program must run normally ($mode)"
@@ -17,7 +32,8 @@ for mode in "" --no-seccomp; do
 done
 
 # Text mode: on stderr only, the trace itself is unchanged.
-bt run --no-blame -o trace.txt -- "$BT_URING" 2> err
+# shellcheck disable=SC2086
+bt run $mode --no-blame -o trace.txt -- "$BT_URING" 2> err
 assert_grep 'uses io_uring' err
 assert_no_grep 'io_uring' trace.txt
 
