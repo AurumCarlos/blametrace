@@ -4,6 +4,7 @@
 #define BT_OUTPUT_H
 
 #include <stdbool.h>
+#include <sys/types.h>
 
 #include "event.h"
 
@@ -27,6 +28,9 @@ void bt_output_event(bt_output *out, const bt_event *ev);
 void bt_output_meta(bt_output *out, char *const argv[], const char *root, const char *commit,
                     bool dirty);
 void bt_output_exit(bt_output *out, int exit_code);
+/* JSON only: the trace is incomplete for process pid. kind is a stable
+ * identifier ("io_uring"), message a sentence for humans. */
+void bt_output_warning(bt_output *out, pid_t pid, pid_t tid, const char *kind, const char *message);
 
 /* JSON form of one event (no trailing newline), also used by tests. */
 void bt_event_to_json(const bt_event *ev, const char *root, strbuf *sb);

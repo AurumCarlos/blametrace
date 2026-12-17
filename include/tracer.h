@@ -23,6 +23,9 @@ typedef struct {
     void (*on_event)(bt_event *ev, void *ctx);
     /* Process pid replaced its image (execve succeeded). */
     void (*on_exec)(pid_t pid, void *ctx);
+    /* First io_uring_setup call of process pid (made by thread tid): the
+     * I/O it submits through the ring never shows up as syscalls. */
+    void (*on_io_uring)(pid_t pid, pid_t tid, void *ctx);
     /* Last thread of process pid is gone. */
     void (*on_process_exit)(pid_t pid, void *ctx);
     void *ctx;

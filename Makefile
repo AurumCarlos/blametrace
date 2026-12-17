@@ -33,6 +33,7 @@ BIN      := $(BUILD)/blametrace
 UNIT_BIN := $(BUILD)/test_unit
 SINK_BIN := $(BUILD)/tcp_sink
 JQ_BIN   := $(BUILD)/jsonl_query
+URING_BIN := $(BUILD)/uring
 BENCH_BIN := $(BUILD)/bench_syscalls
 
 .PHONY: all check unit integration asan valgrind bench clean
@@ -55,6 +56,10 @@ $(UNIT_BIN): $(UNIT_OBJS) $(LIB_OBJS)
 $(SINK_BIN): tests/helpers/tcp_sink.c | $(BUILD)
 	$(CC) -std=c11 $(WARN) -g -D_GNU_SOURCE -o $@ $<
 
+# Test program: calls io_uring_setup (no liburing needed).
+$(URING_BIN): tests/helpers/uring.c | $(BUILD)
+	$(CC) -std=c11 $(WARN) -g -D_GNU_SOURCE -pthread -o $@ $<
+
 # Benchmark workload (make bench).
 $(BENCH_BIN): tests/bench/syscalls.c | $(BUILD)
 	$(CC) -std=c11 $(WARN) -g -O2 -D_GNU_SOURCE -o $@ $<
@@ -71,9 +76,9 @@ check: unit integration
 unit: $(UNIT_BIN)
 	$(RUNNER) ./$(UNIT_BIN)
 
-integration: $(BIN) $(SINK_BIN) $(JQ_BIN)
+integration: $(BIN) $(SINK_BIN) $(JQ_BIN) $(URING_BIN)
 	BT_BIN="$(abspath $(BIN))" BT_TCP_SINK="$(abspath $(SINK_BIN))" BT_RUNNER="$(RUNNER)" \
-	BT_JQ="$(abspath $(JQ_BIN))" \
+	BT_JQ="$(abspath $(JQ_BIN))" BT_URING="$(abspath $(URING_BIN))" \
 	  sh tests/integration/run_all.sh
 
 asan:

@@ -9,6 +9,7 @@ set -eu
 : "${BT_BIN:?BT_BIN not set}"
 : "${BT_TCP_SINK:?BT_TCP_SINK not set}"
 : "${BT_JQ:?BT_JQ not set}"
+: "${BT_URING:?BT_URING not set}"
 BT_RUNNER=${BT_RUNNER:-}
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)

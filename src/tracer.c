@@ -30,6 +30,8 @@ typedef struct {
     uint64_t seq;
     bool warned_compat;
     pid_t launcher;      /* root process until its first successful exec */
+    pid_t *uring;        /* live processes already reported for io_uring */
+    size_t nuring, uring_cap;
 } tracer;
 
 static task *task_find(tracer *t, pid_t tid)
@@ -103,6 +105,33 @@ static void flush_pending(tracer *t, task *k)
     }
 }
 
+/* Report the use of io_uring once per process. */
+static void uring_report(tracer *t, task *k)
+{
+    pid_t pid = task_tgid(k);
+    for (size_t i = 0; i < t->nuring; i++)
+        if (t->uring[i] == pid)
+            return;
+    if (t->nuring == t->uring_cap) {
+        t->uring_cap = t->uring_cap ? t->uring_cap * 2 : 4;
+        t->uring = xrealloc(t->uring, t->uring_cap * sizeof *t->uring);
+    }
+    t->uring[t->nuring++] = pid;
+    if (t->opts->on_io_uring)
+        t->opts->on_io_uring(pid, k->tid, t->opts->ctx);
+}
+
+/* The process is gone: its pid may be reused by another one. */
+static void uring_forget(tracer *t, pid_t pid)
+{
+    for (size_t i = 0; i < t->nuring; i++) {
+        if (t->uring[i] == pid) {
+            t->uring[i] = t->uring[--t->nuring];
+            return;
+        }
+    }
+}
+
 static void task_remove(tracer *t, pid_t tid)
 {
     for (size_t i = 0; i < t->n; i++) {
@@ -117,8 +146,11 @@ static void task_remove(tracer *t, pid_t tid)
         for (size_t j = 0; j < t->n; j++)
             if ((t->v[j]->tgid ? t->v[j]->tgid : t->v[j]->tid) == tgid)
                 alive = true;
-        if (!alive && t->opts->on_process_exit)
-            t->opts->on_process_exit(tgid, t->opts->ctx);
+        if (!alive) {
+            uring_forget(t, tgid);
+            if (t->opts->on_process_exit)
+                t->opts->on_process_exit(tgid, t->opts->ctx);
+        }
         return;
     }
 }
@@ -133,6 +165,10 @@ static void syscall_entry(tracer *t, task *k, uint32_t arch, uint64_t nr, const 
             bt_warn("task %d uses a 32-bit/x32 syscall ABI: not traced", (int)k->tid);
             t->warned_compat = true;
         }
+        return;
+    }
+    if (nr == BT_NR_IO_URING_SETUP) {
+        uring_report(t, k);
         return;
     }
     const bt_syscall_desc *d = bt_syscall_lookup((long)nr);
@@ -398,6 +434,7 @@ int bt_trace_run(char *const argv[], const bt_tracer_opts *opts, int *wstatus)
     while (t.n)
         task_remove(&t, t.v[t.n - 1]->tid);
     free(t.v);
+    free(t.uring);
     restore_handlers(old);
     *wstatus = root_done ? root_status : 0;
     return 0;
