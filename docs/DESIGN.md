@@ -295,3 +295,64 @@ nombres entiers sont conservés exactement dans un `int64_t`. Il sert à
 `diff`, et à l'utilitaire de test `jsonl_query` qui valide chaque ligne et
 en extrait des champs pour les tests shell. On n'a ainsi besoin ni de `jq`
 ni de Python.
+
+## diff
+
+### Ce qu'est un « comportement »
+
+Chaque événement d'une trace est réduit à une **clé** : sa `signature`
+normalisée, suivie de ` = ok`, ` = ERRNO` ou ` = ?` (pas de retour observé).
+Chaque trace devient un ensemble de clés. On compte les occurrences, mais
+elles ne sont qu'affichées (`[xN]`).
+
+Options écartées :
+
+- **Inclure la pile dans la clé.** Un simple refactoring (une fonction
+  renommée, des lignes déplacées) ferait alors apparaître des
+  « changements de comportement » qui n'en sont pas. La pile et le blame
+  restent des informations affichées, pas des critères de comparaison.
+- **Comparer des séquences** (un diff ordonné, à la LCS). Avec des threads
+  et des processus, l'ordre des syscalls varie d'une exécution à l'autre,
+  donc un diff ordonné serait bruité. Comparer des ensembles est stable ;
+  on ne voit pas les simples réordonnancements, ce qui est voulu.
+- **Inclure le nombre d'occurrences dans la clé.** Une boucle qui fait un
+  tour de plus ne doit pas compter comme un comportement nouveau.
+
+La valeur de retour exacte n'entre pas dans la clé : un fd 3 ou 4 ne
+compte pas, seul le succès ou l'erreur compte. `--ignore-result` retire
+aussi cette distinction.
+
+### Normalisation
+
+Les règles sont des paires `REGEX=>REMPLACEMENT` en ERE POSIX
+(`<regex.h>` de la libc, donc sans dépendance). Elles s'appliquent dans
+l'ordre, chacune à toutes les occurrences, avec la sémantique de
+`sed s///g`, correspondances vides comprises. Dans le remplacement,
+`\1`..`\9` et `\\` sont reconnus. Une référence à un groupe inexistant
+est refusée dès le chargement.
+
+Règles par défaut (désactivables avec `--no-default-rules`) :
+
+| motif | devient |
+|---|---|
+| `/proc/1234/...` | `/proc/<pid>/...` |
+| `/tmp/xxx`, `/var/tmp/xxx` (premier composant) | `/tmp/<tmp>` |
+| port 32768–65535 à la fin d'un `connect(...)` | `<eport>` |
+
+Les descripteurs de fichiers sont déjà `<fd>` dans la `signature`, qui est
+produite par `run`. Le port n'est normalisé que dans `connect`, et en fin
+de signature : un nom de fichier comme `a:40000)` n'est pas touché. Les
+règles utilisateur passent après celles par défaut (`--rule`, répétable ;
+`--rules FICHIER`, une règle par ligne, `#` pour les commentaires).
+
+### Sortie
+
+Les ajouts sont listés dans l'ordre de leur première apparition dans B,
+avec la localisation et le **blame de B** : c'est le commit qui a
+introduit le comportement. Les retraits viennent ensuite, dans l'ordre de
+A, avec seulement leur localisation dans A. Code de sortie : 0 si les
+comportements sont identiques, 1 s'il y a des différences, 2 en cas
+d'erreur, comme `diff(1)`. Le résumé « N added, M removed » est écrit sur
+stderr pour que stdout reste exploitable. `--json` produit une ligne
+`{"change","key","syscall","call","errno","count","location","blame"}`
+par différence.

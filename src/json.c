@@ -517,3 +517,44 @@ bool jv_bool(const jv *v, bool def)
 {
     return v && v->type == JV_BOOL ? v->b : def;
 }
+
+void jw_value(bt_jw *w, const jv *v)
+{
+    if (!v) {
+        jw_null(w);
+        return;
+    }
+    switch (v->type) {
+    case JV_NULL:
+        jw_null(w);
+        break;
+    case JV_BOOL:
+        jw_bool(w, v->b);
+        break;
+    case JV_NUMBER:
+        if (v->is_int) {
+            jw_int(w, v->i);
+        } else {
+            before_value(w);
+            sb_addf(w->sb, "%.17g", v->num);
+        }
+        break;
+    case JV_STRING:
+        jw_str(w, v->s);
+        break;
+    case JV_ARRAY:
+        jw_arr_begin(w);
+        for (size_t i = 0; i < v->n; i++)
+            jw_value(w, &v->items[i]);
+        jw_arr_end(w);
+        break;
+    case JV_OBJECT:
+        jw_obj_begin(w);
+        for (size_t i = 0; i < v->n; i++) {
+            jw_key(w, v->keys[i]);
+            jw_value(w, &v->items[i]);
+        }
+        jw_obj_end(w);
+        break;
+    }
+}
