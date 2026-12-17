@@ -1,0 +1,35 @@
+/* tracer.h - runs a program under ptrace, follows every thread and child
+ * process, and reports the intercepted syscalls as bt_event objects. */
+#ifndef BT_TRACER_H
+#define BT_TRACER_H
+
+#include <stdbool.h>
+#include <sys/types.h>
+
+#include "event.h"
+
+typedef struct {
+    bool file_ops; /* also trace the unlink and rename families (--extra) */
+
+    /* Syscall entry: ev->args are decoded and ev->tid is stopped, so its
+     * registers and stack can be inspected (used for unwinding). */
+    void (*on_entry)(bt_event *ev, void *ctx);
+    /* The event is complete (syscall exit seen, or the task vanished:
+     * BT_EV_NO_EXIT). The tracer frees ev after the callback. */
+    void (*on_event)(bt_event *ev, void *ctx);
+    /* Process pid replaced its image (execve succeeded). */
+    void (*on_exec)(pid_t pid, void *ctx);
+    /* Last thread of process pid is gone. */
+    void (*on_process_exit)(pid_t pid, void *ctx);
+    void *ctx;
+} bt_tracer_opts;
+
+/* Fork, PTRACE_TRACEME and execvp(argv[0], argv), then trace until every
+ * tracee has exited. *wstatus receives the wait status of the initial
+ * process. Returns 0, or -1 if tracing could not be set up. */
+int bt_trace_run(char *const argv[], const bt_tracer_opts *opts, int *wstatus);
+
+/* Exit code a shell would report for a wait status (128+sig if killed). */
+int bt_wstatus_to_exit(int wstatus);
+
+#endif
