@@ -246,3 +246,52 @@ Si le dossier courant n'est pas un dépôt git, blametrace affiche un
 avertissement et trace sans attribution. Un `--repo` ou un `--rev`
 explicite invalide est une erreur d'usage (code 2). `--no-blame` désactive
 complètement git, pour un traçage brut plus rapide.
+
+## Sortie JSON Lines
+
+### Format
+
+Le fichier contient un objet JSON par ligne. La première ligne est
+`{"type":"meta",...}` (format, argv, dépôt, commit enregistré, état modifié
+ou non, heure de début). Chaque syscall donne un `{"type":"event",...}`.
+La dernière ligne est `{"type":"exit","status":N}`. Les consommateurs, dont
+`diff`, ignorent les types qu'ils ne connaissent pas.
+
+Un événement contient : `seq`, `time` (ISO 8601 UTC, en microsecondes),
+`pid`, `tid`, `syscall`, `call` (forme texte), `signature` (forme
+normalisée, avec des descripteurs `<fd>`), `args` (objets `name`, `type`,
+`value`, et `raw` pour les entiers et les flags ; `sockaddr` est
+structuré), `ret`, `errno`, `flags` (`launcher`, `no_exit`,
+`unwind_partial`, `no_debuginfo`), `stack` (`pc`, `module`, `function`,
+`file`, `line`), `frame` (indice de la frame retenue), `location` (chemin
+relatif au dépôt, ligne, fonction) et `blame` (`commit`, `uncommitted`,
+`author`, `author_mail`, `author_time`, `author_tz`, `date`, `summary`,
+`orig_file`, `orig_line`). Une valeur absente vaut `null`, et la clé est
+toujours présente.
+
+### Chemins qui ne sont pas en UTF-8
+
+Un chemin Linux est une suite d'octets, alors qu'une chaîne JSON doit être
+en UTF-8.
+
+Options :
+
+1. Remplacer les octets invalides par U+FFFD : deux chemins distincts
+   peuvent alors devenir identiques, ce qui fausse `diff`.
+2. `\u00XX` : ambigu, car on ne distingue plus l'octet 0xE9 du caractère
+   « é ».
+3. *surrogateescape* (comme Python) : un octet invalide `XX` est écrit
+   `\udcXX`, un surrogate isolé que l'UTF-8 valide ne peut pas produire.
+
+**Retenu : 3.** L'aller-retour est exact avec le parseur de blametrace, et
+les parseurs tolérants comme `jq` remplacent ces caractères au lieu
+d'échouer.
+
+### Parseur
+
+Le parseur est écrit à la main, en descente récursive, avec une profondeur
+limitée à 64. `\u0000` est refusé, car les chaînes sont des chaînes C. Les
+nombres entiers sont conservés exactement dans un `int64_t`. Il sert à
+`diff`, et à l'utilitaire de test `jsonl_query` qui valide chaque ligne et
+en extrait des champs pour les tests shell. On n'a ainsi besoin ni de `jq`
+ni de Python.

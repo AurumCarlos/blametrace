@@ -43,5 +43,6 @@ extern int mt_failures;
 void suite_decode(void);
 void suite_symbolize(void);
 void suite_blame(void);
+void suite_json(void);
 
 #endif
