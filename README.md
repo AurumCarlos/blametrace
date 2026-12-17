@@ -7,8 +7,8 @@ système importants : ouverture de fichiers, connexions réseau et
 lancements de programmes. Pour chacun, il remonte la pile d'appels avec
 libdwfl et retient la première frame qui appartient à votre dépôt git. Il
 fait ensuite un `git blame` de cette ligne. On obtient, pour chaque
-action du programme, la ligne de code responsable et le commit qui l'a
-introduite.
+action du programme, la ligne de code responsable et le dernier commit
+qui a modifié cette ligne.
 
 ```
 $ blametrace run -- ./toy
@@ -20,7 +20,7 @@ Deux modes s'appuient sur ces traces :
 
 - **`diff`** compare le *comportement* de deux exécutions (par exemple
   avant et après un changement) et indique, pour chaque action nouvelle,
-  le commit qui l'a introduite ;
+  la ligne responsable et son blame ;
 - **`bisect`** trouve le commit qui a introduit un comportement (« depuis
   quand ce programme se connecte-t-il à ce serveur ? ») en pilotant
   `git bisect run` dans un worktree temporaire.
@@ -198,8 +198,10 @@ $ blametrace diff old.jsonl new.jsonl
 ```
 
 Trois comportements sont nouveaux : la connexion, le lancement de
-`/bin/true` et le fichier d'état. Chacun est attribué au commit qui l'a
-introduit, d'après le blame de la trace B. Les lignes `locale` viennent
+`/bin/true` et le fichier d'état. Chacun est attribué au commit de sa
+ligne, d'après le blame de la trace B. Ce commit n'est pas toujours celui
+qui a introduit le comportement : pour cela, utilisez `bisect` (voir
+[l'exemple de curl](#real-world-example)). Les lignes `locale` viennent
 de `/bin/true` lui-même, d'où `<no frame in repo>`. Entre `fixbuild` et
 `telemetry`, la seule différence est le `connect` (c'est vérifié par le
 test `t_diff.sh`).
@@ -273,6 +275,44 @@ Le programme est lancé depuis le répertoire du worktree qui correspond au
 répertoire courant. Code de sortie : 0 si le commit est trouvé, 1 sans
 réponse (bornes fausses, ou seulement des commits impossibles à
 compiler), 2 pour une erreur d'utilisation.
+
+---
+
+## Real-world example
+
+curl, compilé depuis son dépôt officiel (HTTP seulement, sans TLS,
+`-g -fno-omit-frame-pointer`), interroge un serveur local. Extrait de la
+trace de **curl 8.24.0**, sans les bibliothèques ni les locales (les chemins
+des commandes sont abrégés) :
+
+```
+$ blametrace run --repo ~/curl -- ./curl -s -o /tmp/out http://127.0.0.1:36293/
+openat("/root/rw/home/.curlrc", O_RDONLY) = -1 ENOENT  <- src/tool_findfile.c:74 checkhome()  <- 9678ff5 "build: avoid overriding system `open` and `stat` symbols" (Viktor Szakats, 2025-09-30)
+openat("/etc/passwd", O_RDONLY|O_CLOEXEC) = 3  <- src/tool_findfile.c:141 findfile()  <- 2be1aa6 "tool_findfile: search for a file in the homedir" (Daniel Stenberg, 2021-11-19)
+connect(127.0.0.1:36293) = -1 EINPROGRESS  <- lib/cf-socket.c:1477 do_connect()  <- aa1a153 "lib: fix unity builds with BearSSL, MSH3, Quiche, OmniOS" (Viktor Szakats, 2024-09-06)
+openat("/tmp/out", O_WRONLY|O_CREAT|O_TRUNC, 0666) = 7  <- src/tool_cb_wrt.c:88 tool_create_output_file()  <- 20142f5 "build: avoid overriding system symbols for fopen functions" (Viktor Szakats, 2025-09-14)
+```
+
+Entre **curl 7.81.0 et 7.82.0**, une seule différence de comportement :
+curl cherche un fichier de configuration de plus.
+
+```
+$ blametrace diff 7_81_0.jsonl 7_82_0.jsonl
++ openat("/root/rw/home/.config/curlrc", O_RDONLY) = ENOENT  <- src/tool_findfile.c:77 checkhome()  <- 2be1aa6 "tool_findfile: search for a file in the homedir" (Daniel Stenberg, 2021-11-19)
+1 added, 0 removed
+$ blametrace bisect --good curl-7_81_0 --bad curl-7_82_0 --build "sh build.sh" \
+    --match '^openat\(.*/\.config/' -- ./bld/src/curl -s -o /tmp/out http://127.0.0.1:36293/
+...
+first bad commit: 764e4f066d5719e68fa0d6b0b0d9efa0625c5c15
+    tool_findfile: check ~/.config/curlrc too
+...
+```
+
+Les deux réponses sont différentes, et c'est normal. Le blame désigne le
+dernier commit qui a touché la ligne de l'`open()`. Cette ligne n'a pas
+changé : c'est la liste des chemins à essayer qui s'est allongée. `bisect`
+trouve le commit qui a vraiment introduit le comportement (ici en
+1 min 52 s, avec dix compilations de curl).
 
 ---
 
@@ -398,6 +438,9 @@ avec `sh -c`.
   root (sauf avec `--no-seccomp`). Sans `PTRACE_SEIZE`, un `SIGSTOP` ou un
   Ctrl-Z envoyé au programme tracé ne le suspend pas vraiment (voir
   DESIGN.md).
+- **Blame et origine.** Le blame donne le dernier commit qui a modifié la
+  ligne. Après un renommage ou un changement de style, ce n'est pas celui
+  qui a introduit le comportement ; `bisect` répond à cette question.
 - **Blame.** Le blame porte sur la révision enregistrée (`HEAD` ou
   `--rev`) et sur le contenu actuel des fichiers. Un code généré hors du
   dépôt, ou compilé depuis un autre répertoire, n'est pas attribué. Les

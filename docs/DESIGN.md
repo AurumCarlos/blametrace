@@ -423,8 +423,10 @@ règles utilisateur passent après celles par défaut (`--rule`, répétable ;
 ### Sortie
 
 Les ajouts sont listés dans l'ordre de leur première apparition dans B,
-avec la localisation et le **blame de B** : c'est le commit qui a
-introduit le comportement. Les retraits viennent ensuite, dans l'ordre de
+avec la localisation et le **blame de B** , c'est-à-dire le
+dernier commit qui a modifié la ligne. Ce n'est pas forcément celui qui a
+introduit le comportement : si un appel inchangé reçoit un nouvel argument,
+seul `bisect` trouve l'origine. Les retraits viennent ensuite, dans l'ordre de
 A, avec seulement leur localisation dans A. Code de sortie : 0 si les
 comportements sont identiques, 1 s'il y a des différences, 2 en cas
 d'erreur, comme `diff(1)`. Le résumé « N added, M removed » est écrit sur
