@@ -578,6 +578,33 @@ The Commits page says that a behaviour is attributed to a commit. The blame
 gives the last commit that changed the line, which is not always the one
 that introduced the behaviour: only `bisect` can tell.
 
+### File dialogs
+
+`GtkFileDialog` asks the desktop portal when there is one. What GTK 4.24
+does when that goes wrong, as observed under Xvfb:
+
+| portal | effect |
+|---|---|
+| absent, or unable to start | GTK shows its own dialog |
+| on another display than the window | the dialog opens there; GTK answers when it is closed |
+| refuses the request | GTK never answers |
+| reports a failure | same error as when the user closes the dialog |
+| does not respond | the window is blocked for 25 s, then GTK shows its own dialog |
+
+An error other than "dismissed" is shown in a toast. **Known limit:** in
+the second and third cases the GUI gets no error, and nothing seems to
+happen. A timeout would not help: a portal that will never answer cannot be
+told from a user who takes their time. Giving the trace on the command line
+or dropping it on the window does not use the portal, and
+`GDK_DEBUG=no-portals` makes GTK show its own dialog.
+
+### Keyboard focus after loading
+
+When a trace is complete, its first row is selected and gets the focus, so
+that the arrow keys work at once. Opening a file shows the Events page. At
+the end of a program being run, the page, an event already selected and a
+search being typed are left alone.
+
 ### Layout
 
 The detail goes below the list when the window is narrower than 1080 px:

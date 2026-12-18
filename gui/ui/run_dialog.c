@@ -39,15 +39,19 @@ static void set_path(GtkEditable *row, GFile *file)
 static void on_program_chosen(GObject *source, GAsyncResult *res, gpointer data)
 {
     g_autoptr(GtkEditable) row = data;
-    g_autoptr(GFile) f = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(source), res, NULL);
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GFile) f = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(source), res, &error);
     set_path(row, f);
+    ui_dialog_failed(GTK_WIDGET(row), error);
 }
 
 static void on_repo_chosen(GObject *source, GAsyncResult *res, gpointer data)
 {
     g_autoptr(GtkEditable) row = data;
-    g_autoptr(GFile) f = gtk_file_dialog_select_folder_finish(GTK_FILE_DIALOG(source), res, NULL);
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GFile) f = gtk_file_dialog_select_folder_finish(GTK_FILE_DIALOG(source), res, &error);
     set_path(row, f);
+    ui_dialog_failed(GTK_WIDGET(row), error);
 }
 
 static void on_choose_program(RunDialog *d)
@@ -147,7 +151,9 @@ GtkWindow *run_dialog_show(GtkWindow *parent, const RunSpec *last, RunDialogFunc
     GtkWidget *view = adw_toolbar_view_new();
     adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(view), build_header(d));
     adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(view), build_form(d, last));
-    adw_window_set_content(ADW_WINDOW(w), view);
+    GtkWidget *toasts = adw_toast_overlay_new();
+    adw_toast_overlay_set_child(ADW_TOAST_OVERLAY(toasts), view);
+    adw_window_set_content(ADW_WINDOW(w), toasts);
     ui_close_on_escape(d->window);
     gtk_window_present(w);
     gtk_widget_grab_focus(d->program);

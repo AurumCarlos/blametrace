@@ -309,9 +309,15 @@ usage error.
 blametrace-gui [TRACE.jsonl...]
 ```
 
-It opens traces written by `blametrace run --json -o FILE`, or runs a
-program and shows its events as they happen. It does not trace anything
-itself: it starts `blametrace` and reads its JSON output.
+It opens the traces written by `blametrace run --json -o FILE`:
+
+- `blametrace-gui file.jsonl` opens one directly (several files: one window
+  each);
+- `Ctrl+O` asks for a file;
+- a `.jsonl` file dragged from a file manager can be dropped on the window.
+
+It can also run a program and show its events as they happen. It does not
+trace anything itself: it starts `blametrace` and reads its JSON output.
 
 - **Events** lists the system calls, with the arguments, the stack, the
   blame and the source of the selected one. The source is shown in the

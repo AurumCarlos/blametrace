@@ -213,3 +213,18 @@ GtkFileDialog *ui_trace_dialog(const char *title)
     gtk_file_dialog_set_filters(d, G_LIST_MODEL(filters));
     return d;
 }
+
+void ui_dialog_failed(GtkWidget *from, const GError *error)
+{
+    if (!error || g_error_matches(error, GTK_DIALOG_ERROR, GTK_DIALOG_ERROR_DISMISSED))
+        return;
+    /* None if the window was closed in the meantime. */
+    GtkWidget *overlay = gtk_widget_get_ancestor(from, ADW_TYPE_TOAST_OVERLAY);
+    if (!overlay)
+        return;
+    g_autofree char *text = g_strdup_printf("Could not open file chooser: %s", error->message);
+    AdwToast *toast = adw_toast_new("");
+    adw_toast_set_use_markup(toast, FALSE);
+    adw_toast_set_title(toast, text);
+    adw_toast_overlay_add_toast(ADW_TOAST_OVERLAY(overlay), toast);
+}

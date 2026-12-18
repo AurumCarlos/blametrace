@@ -96,8 +96,6 @@ record() {
     # Open a trace, and go down to the connection.
     choose ctrl+o "Open Trace" 1 # after.jsonl
     sleep 1.2
-    xdotool key alt+1 # the keyboard to the list, on the first blamed event
-    sleep 0.6
     i=0
     while [ $i -lt "$DOWN" ]; do
         keys Down
@@ -170,11 +168,10 @@ for t in before:fixbuild after:main; do
         "$BT_BIN" run --json -o "$WORK/home/${t%:*}.jsonl" -- ./toy > /dev/null
     )
 done
-# The GUI selects the first event that has a blame: how far is the connection?
-seq_of() { # ERE
-    grep -E "$1" "$WORK/home/after.jsonl" | sed -n '1s/.*"seq":\([0-9]*\),.*/\1/p'
-}
-DOWN=$(($(seq_of '"syscall":"connect"') - $(seq_of '"blame":[{]')))
+# The GUI selects the first event: how far is the connection?
+CONNECT=$(sed -n '/"syscall":"connect"/s/.*"seq":\([0-9]*\),.*/\1/p' "$WORK/home/after.jsonl" | head -n 1)
+[ -n "$CONNECT" ] || die "no connect in the trace"
+DOWN=$((CONNECT - 1))
 
 # The same everywhere: no settings of the user and no GPU. No portal either:
 # it would open the file dialogs on the screen of the user. They start in the

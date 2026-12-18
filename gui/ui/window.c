@@ -8,6 +8,7 @@
 
 struct _BtWindow {
     AdwApplicationWindow parent_instance;
+    GtkWidget *toasts;         /* NULL once the window is closed */
     GtkWidget *banner;
     GtkWidget *pages;          /* AdwViewStack */
     GtkWidget *switcher;
@@ -142,6 +143,17 @@ static gboolean on_commits_timer(gpointer data)
     return G_SOURCE_REMOVE;
 }
 
+/* A trace is complete, and its first event selected: the arrow keys go to
+ * the list. The end of a program does not interrupt a search being typed. */
+static void focus_events(BtWindow *w, const Session *s)
+{
+    GtkWidget *focus = gtk_root_get_focus(GTK_ROOT(w));
+    GtkWidget *search = GTK_WIDGET(events_view_search_bar(w->events));
+    gboolean searching = s->live && focus && gtk_widget_is_ancestor(focus, search);
+    if (on_page_named(w, "events") && !searching)
+        events_view_focus(w->events);
+}
+
 static void session_changed(BtWindow *w, Session *s, gboolean done, const char *error)
 {
     const bt_trace *t = &s->trace;
@@ -149,7 +161,8 @@ static void session_changed(BtWindow *w, Session *s, gboolean done, const char *
     if (w->session != s && (t->meta || t->n))
         install(w, s);
     if (w->session == s) {
-        events_view_update(w->events, done);
+        if (events_view_update(w->events, done))
+            focus_events(w, s);
         if (done) {
             g_clear_handle_id(&w->commits_timer, g_source_remove);
             commits_view_update(w->commits, TRUE);
@@ -210,6 +223,7 @@ void bt_window_open(BtWindow *w, GFile *file)
         return;
     }
     cancel_loading(w);
+    bt_window_show_page(w, "events");
     w->loading = g_cancellable_new();
     Session *s = session_new(name);
     session_load(s, G_INPUT_STREAM(in), w->loading, on_loaded, w);
@@ -221,9 +235,23 @@ void bt_window_open(BtWindow *w, GFile *file)
 static void on_file_chosen(GObject *source, GAsyncResult *res, gpointer data)
 {
     g_autoptr(BtWindow) w = data;
-    g_autoptr(GFile) file = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(source), res, NULL);
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GFile) file = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(source), res, &error);
+    if (!w->toasts)
+        return;
     if (file)
         bt_window_open(w, file);
+    else
+        ui_dialog_failed(w->pages, error);
+}
+
+static gboolean on_drop(GtkDropTarget *target, const GValue *value, double x, double y, gpointer data)
+{
+    (void)target;
+    (void)x;
+    (void)y;
+    bt_window_open(data, g_value_get_object(value));
+    return TRUE;
 }
 
 static void action_open(GtkWidget *widget, const char *name, GVariant *arg)
@@ -441,7 +469,13 @@ static void bt_window_init(BtWindow *w)
     adw_toolbar_view_add_bottom_bar(ADW_TOOLBAR_VIEW(view), status_bar);
     adw_toolbar_view_set_top_bar_style(ADW_TOOLBAR_VIEW(view), ADW_TOOLBAR_RAISED_BORDER);
     adw_toolbar_view_set_bottom_bar_style(ADW_TOOLBAR_VIEW(view), ADW_TOOLBAR_RAISED_BORDER);
-    adw_application_window_set_content(ADW_APPLICATION_WINDOW(w), view);
+    w->toasts = adw_toast_overlay_new();
+    adw_toast_overlay_set_child(ADW_TOAST_OVERLAY(w->toasts), view);
+    adw_application_window_set_content(ADW_APPLICATION_WINDOW(w), w->toasts);
+
+    GtkDropTarget *drop = gtk_drop_target_new(G_TYPE_FILE, GDK_ACTION_COPY);
+    g_signal_connect(drop, "drop", G_CALLBACK(on_drop), w);
+    gtk_widget_add_controller(GTK_WIDGET(w), GTK_EVENT_CONTROLLER(drop));
 
     /* Narrow window: the detail goes below the list. All the columns next to
      * the narrowest detail need about 1080 px. */
@@ -457,6 +491,7 @@ static void bt_window_init(BtWindow *w)
 static void bt_window_dispose(GObject *o)
 {
     BtWindow *w = BT_WINDOW(o);
+    w->toasts = NULL;
     cancel_loading(w);
     g_clear_handle_id(&w->commits_timer, g_source_remove);
     g_clear_pointer(&w->runner, runner_free);

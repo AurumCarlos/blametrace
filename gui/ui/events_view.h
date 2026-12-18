@@ -17,8 +17,9 @@ GtkPaned *events_view_paned(EventsView *v);
 
 /* Show another session (NULL: none). */
 void events_view_set_session(EventsView *v, Session *s);
-/* The session has new events; with done, no more will come. */
-void events_view_update(EventsView *v, gboolean done);
+/* The session has new events; with done, no more will come, and the first
+ * row is selected unless the user already chose one: returns TRUE then. */
+gboolean events_view_update(EventsView *v, gboolean done);
 /* Select an event, dropping the filters that hide it. */
 void events_view_select(EventsView *v, const bt_rec *r);
 /* NULL if nothing is selected. */
