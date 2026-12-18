@@ -5,8 +5,6 @@
  * DIR is prepared by run.sh. With BT_SHOTS=DIR2, also writes screenshots
  * there, light and dark. */
 #include <adwaita.h>
-#include <errno.h>
-#include <signal.h>
 #include <stdlib.h>
 
 #include "window.h"
@@ -510,7 +508,13 @@ static int gone_pid;
 static gboolean gone(BtWindow *w)
 {
     (void)w;
-    return kill(gone_pid, 0) < 0 && errno == ESRCH;
+    /* A zombie has ended: the PID 1 of a container may never reap it. */
+    g_autofree char *path = g_strdup_printf("/proc/%d/stat", gone_pid);
+    g_autofree char *stat = NULL;
+    if (!g_file_get_contents(path, &stat, NULL, NULL))
+        return TRUE;
+    const char *name_end = strrchr(stat, ')');
+    return name_end && g_str_has_prefix(name_end, ") Z");
 }
 
 static void start(BtWindow *w, RunSpec s)
