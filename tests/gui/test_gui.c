@@ -233,6 +233,156 @@ static void test_events(void)
     close_window(w);
 }
 
+static const char *waited_text;
+
+static gboolean text_shown(BtWindow *w)
+{
+    return shows(w, waited_text);
+}
+
+static void wait_text(BtWindow *w, const char *text)
+{
+    waited_text = text;
+    wait_for(w, text_shown, text);
+}
+
+static gboolean has_class(BtWindow *w, const char *text, const char *css_class)
+{
+    GtkWidget *detail = gtk_paned_get_end_child(events_view_paned(bt_window_get_events(w)));
+    GtkWidget *l = find_label(detail, text);
+    return l && gtk_widget_has_css_class(l, css_class);
+}
+
+/* Text of the line highlighted in the excerpt. */
+static const char *current_line(GtkWidget *root)
+{
+    if (gtk_widget_has_css_class(root, "current-line"))
+        return gtk_label_get_text(GTK_LABEL(gtk_widget_get_last_child(root)));
+    for (GtkWidget *c = gtk_widget_get_first_child(root); c; c = gtk_widget_get_next_sibling(c)) {
+        const char *found = current_line(c);
+        if (found)
+            return found;
+    }
+    return NULL;
+}
+
+static GtkWindow *commit_window(BtWindow *parent)
+{
+    for (GList *l = gtk_application_get_windows(app); l; l = l->next) {
+        if (gtk_window_get_transient_for(l->data) == GTK_WINDOW(parent))
+            return l->data;
+    }
+    return NULL;
+}
+
+static char *view_text(GtkWidget *root)
+{
+    if (GTK_IS_TEXT_VIEW(root)) {
+        GtkTextBuffer *b = gtk_text_view_get_buffer(GTK_TEXT_VIEW(root));
+        GtkTextIter from, to;
+        gtk_text_buffer_get_bounds(b, &from, &to);
+        return gtk_text_buffer_get_text(b, &from, &to, FALSE);
+    }
+    for (GtkWidget *c = gtk_widget_get_first_child(root); c; c = gtk_widget_get_next_sibling(c)) {
+        char *found = view_text(c);
+        if (found)
+            return found;
+    }
+    return NULL;
+}
+
+static gboolean commit_loaded(BtWindow *w)
+{
+    GtkWindow *c = commit_window(w);
+    g_autofree char *text = c ? view_text(GTK_WIDGET(c)) : NULL;
+    return text && *text;
+}
+
+static void test_source(void)
+{
+    BtWindow *w = open_window("toy.jsonl");
+    WAIT(w, loaded);
+    EventsView *v = bt_window_get_events(w);
+    events_view_select(v, event_for(w, "connect", "127.0.0.1"));
+    wait_text(w, "sa.sin_family = AF_INET;");
+    /* The line the event comes from, in the version that was run. */
+    CHECK(shows(w, "net.c at "));
+    CHECK_STR(current_line(GTK_WIDGET(w)),
+              "    if (connect(s, (struct sockaddr *)&sa, sizeof sa) == 0)");
+    /* Retained frame, other frame of the repository, libc. */
+    CHECK(has_class(w, "net.c:23", "accent"));
+    CHECK(has_class(w, "send_metrics", "accent"));
+    CHECK(!has_class(w, "main.c:", "accent") && !has_class(w, "main.c:", "dim-label"));
+    CHECK(has_class(w, "libc.so.6", "dim-label"));
+    shoot(GTK_WIDGET(w), "source");
+
+    GtkWidget *button = gtk_widget_get_ancestor(find_label(GTK_WIDGET(w), "Show Commit"), GTK_TYPE_BUTTON);
+    g_signal_emit_by_name(button, "clicked");
+    WAIT(w, commit_loaded);
+    GtkWindow *c = commit_window(w);
+    g_autofree char *text = view_text(GTK_WIDGET(c));
+    CHECK(strstr(text, "Author: Carol <carol@example.com>") != NULL);
+    CHECK(strstr(text, "add telemetry") != NULL);
+    CHECK(strstr(text, "net.c") != NULL);
+    shoot(GTK_WIDGET(c), "commit");
+    gtk_window_close(c);
+    spin(50);
+    CHECK(commit_window(w) == NULL);
+
+    /* An event without any frame in the repository has no source. */
+    events_view_select(v, event_for(w, "openat", "ld.so.cache"));
+    spin(50);
+    CHECK(shows(w, "No frame of the stack is in the repository."));
+    CHECK(current_line(GTK_WIDGET(w)) == NULL);
+
+    /* Selections faster than git: only the last one counts. */
+    events_view_select(v, event_for(w, "openat", "toy.conf"));
+    events_view_select(v, event_for(w, "connect", "127.0.0.1"));
+    events_view_select(v, event_for(w, "openat", "toy.state"));
+    wait_text(w, "worker.c at ");
+    spin(300);
+    const char *line = current_line(GTK_WIDGET(w));
+    CHECK(line && strstr(line, "toy.state") != NULL);
+    /* Closing while git runs must not crash. */
+    events_view_select(v, event_for(w, "openat", "toy.conf"));
+    close_window(w);
+
+    /* Modified work tree: the uncommitted line is read from the disk, the
+     * others from the commit that wrote them. */
+    w = open_window("dirty.jsonl");
+    WAIT(w, loaded);
+    v = bt_window_get_events(w);
+    events_view_select(v, event_for(w, "openat", "toy.conf"));
+    wait_text(w, "config.c in the work tree");
+    wait_text(w, "#include <fcntl.h>");
+    line = current_line(GTK_WIDGET(w));
+    CHECK(line && strstr(line, "/* edited */") != NULL);
+    CHECK(shows(w, "This line is not committed yet."));
+    CHECK(!shows(w, "Show Commit"));
+    const bt_rec *moved = event_for(w, "connect", "127.0.0.1");
+    events_view_select(v, moved);
+    g_autofree char *title = g_strdup_printf("net.c at %.7s", moved->commit);
+    wait_text(w, title);
+    wait_text(w, "sa.sin_family = AF_INET;");
+    CHECK(moved->line == 24);
+    CHECK_STR(current_line(GTK_WIDGET(w)),
+              "    if (connect(s, (struct sockaddr *)&sa, sizeof sa) == 0)");
+    close_window(w);
+
+    /* The repository is gone. */
+    w = open_window("moved.jsonl");
+    WAIT(w, loaded);
+    wait_text(w, "Source not available: ");
+    button = gtk_widget_get_ancestor(find_label(GTK_WIDGET(w), "Show Commit"), GTK_TYPE_BUTTON);
+    g_signal_emit_by_name(button, "clicked");
+    spin(300);
+    c = commit_window(w);
+    CHECK(c && find_label(GTK_WIDGET(c), "Cannot Show Commit"));
+    /* It closes with its parent. */
+    close_window(w);
+    CHECK(gtk_application_get_windows(app) == NULL);
+}
+
 static void test_errors(void)
 {
     BtWindow *w = open_window("garbage.jsonl");
@@ -293,6 +443,7 @@ static void on_activate(void)
     } tests[] = {
         {"empty", test_empty},
         {"events", test_events},
+        {"source", test_source},
         {"errors", test_errors},
         {"shortcuts", test_shortcuts},
     };
