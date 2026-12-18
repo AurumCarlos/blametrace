@@ -293,8 +293,21 @@ static void bt_window_dispose(GObject *o)
     G_OBJECT_CLASS(bt_window_parent_class)->dispose(o);
 }
 
+static const char style[] =
+#include "style.inc"
+    ;
+
+static void install_style(void)
+{
+    g_autoptr(GtkCssProvider) css = gtk_css_provider_new();
+    gtk_css_provider_load_from_data(css, style, -1);
+    gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(css),
+                                               GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+}
+
 static void bt_window_class_init(BtWindowClass *klass)
 {
+    install_style();
     G_OBJECT_CLASS(klass)->dispose = bt_window_dispose;
     GtkWidgetClass *wc = GTK_WIDGET_CLASS(klass);
     gtk_widget_class_install_action(wc, "win.open", NULL, action_open);

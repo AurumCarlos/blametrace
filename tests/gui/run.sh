@@ -14,6 +14,18 @@ start_sink
 cd "$TMP/toy"
 echo "x=1" > toy.conf
 TOY_PORT=$PORT bt run --json -o "$TMP/toy.jsonl" -- ./toy > /dev/null
+sed "s|\"repo\":\"$TMP/toy\"|\"repo\":\"$TMP/nowhere\"|" "$TMP/toy.jsonl" > "$TMP/moved.jsonl"
+assert_grep "$TMP/nowhere" "$TMP/moved.jsonl"
+
+# Same program from a modified work tree: one line edited, others shifted.
+cp -R "$TMP/toy" "$TMP/dirty"
+cd "$TMP/dirty"
+sed -i 's|O_RDONLY);|O_RDONLY); /* edited */|' config.c
+sed -i '1i /* shift */' net.c
+rm toy
+build_toy "$TMP/dirty"
+TOY_PORT=$PORT bt run --json -o "$TMP/dirty.jsonl" -- ./toy > /dev/null 2>&1
+cd "$TMP/toy"
 echo "this is not JSON" > "$TMP/garbage.jsonl"
 head -c 4000 "$TMP/toy.jsonl" > "$TMP/cut.jsonl"
 

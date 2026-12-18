@@ -44,7 +44,7 @@ BENCH_BIN := $(BUILD)/bench_syscalls
 # The GUI. pkg-config is asked about GTK only when one of its targets is
 # built: the rest of this file does not need it.
 GUI_PKGS   := libadwaita-1 gtk4 gio-unix-2.0
-GUI_CFLAGS  = $(shell $(PKG_CONFIG) --cflags $(GUI_PKGS)) -Igui/core -Igui/ui \
+GUI_CFLAGS  = $(shell $(PKG_CONFIG) --cflags $(GUI_PKGS)) -Igui/core -Igui/ui -I$(BUILD)/gui-ui \
   -DGDK_VERSION_MIN_REQUIRED=GDK_VERSION_4_10 -DADW_VERSION_MIN_REQUIRED=ADW_VERSION_1_4
 GUI_LIBS    = $(shell $(PKG_CONFIG) --libs $(GUI_PKGS))
 GUI_SRCS   := $(wildcard gui/ui/*.c)
@@ -97,6 +97,12 @@ gui-deps:
 
 $(BUILD)/gui-ui/%.o: gui/ui/%.c | $(BUILD)/gui-ui gui-deps
 	$(CC) $(BTCFLAGS) $(GUI_CFLAGS) -c -o $@ $<
+
+# The style sheet as a C string.
+$(BUILD)/gui-ui/style.inc: gui/ui/style.css | $(BUILD)/gui-ui
+	sed 's/[\\"]/\\&/g; s/.*/"&\\n"/' $< > $@.tmp && mv $@.tmp $@
+
+$(BUILD)/gui-ui/window.o: $(BUILD)/gui-ui/style.inc
 
 $(SHARED_LIB): $(SHARED:%=$(BUILD)/obj/%.o) $(CORE_OBJS)
 	rm -f $@
