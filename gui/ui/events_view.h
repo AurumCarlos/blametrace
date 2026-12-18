@@ -24,6 +24,8 @@ void events_view_select(EventsView *v, const bt_rec *r);
 /* NULL if nothing is selected. */
 const bt_rec *events_view_selected(EventsView *v);
 
+/* Keyboard focus to the selected event. */
+void events_view_focus(EventsView *v);
 void events_view_search(EventsView *v, gboolean show);
 void events_view_set_filter(EventsView *v, const char *text, const char *syscall, bt_result_filter result,
                             const char *author);

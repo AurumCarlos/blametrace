@@ -42,16 +42,23 @@ void json_quote(strbuf *sb, const char *s);
 
 typedef enum { JV_NULL, JV_BOOL, JV_NUMBER, JV_STRING, JV_ARRAY, JV_OBJECT } jv_type;
 
+/* A trace kept in memory has hundreds of these per event: keep it small. */
 typedef struct jv {
     jv_type type;
-    bool b;
-    double num;
-    bool is_int;       /* number is an integer that fits int64_t */
-    int64_t i;
-    char *s;           /* JV_STRING */
-    size_t n;          /* JV_ARRAY / JV_OBJECT: element count */
-    struct jv *items;  /* elements / member values */
-    char **keys;       /* JV_OBJECT: member names */
+    bool is_int;               /* number is an integer that fits int64_t */
+    size_t n;                  /* JV_ARRAY / JV_OBJECT: element count */
+    union {
+        bool b;                /* JV_BOOL */
+        struct {               /* JV_NUMBER */
+            double num;
+            int64_t i;         /* if is_int */
+        };
+        char *s;               /* JV_STRING */
+        struct {
+            struct jv *items;  /* elements / member values */
+            char **keys;       /* JV_OBJECT: member names, else NULL */
+        };
+    };
 } jv;
 
 /* Parse a complete JSON text. NULL on error, with a message in *err

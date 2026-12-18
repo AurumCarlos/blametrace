@@ -6,6 +6,7 @@
 struct CommitsView {
     GtkWidget *root;      /* stack: "empty", "norepo", "list" */
     GtkWidget *paned;
+    GtkWidget *list;
     GListStore *groups;
     GtkSingleSelection *selection;
     GtkWidget *right;     /* stack: "none", "group" */
@@ -91,13 +92,14 @@ static GtkWidget *build_list(CommitsView *v)
     GtkListItemFactory *f = gtk_signal_list_item_factory_new();
     g_signal_connect(f, "setup", G_CALLBACK(on_row_setup), NULL);
     g_signal_connect(f, "bind", G_CALLBACK(on_row_bind), NULL);
-    GtkWidget *list = gtk_list_view_new(GTK_SELECTION_MODEL(v->selection), f);
+    GtkWidget *list = v->list = gtk_list_view_new(GTK_SELECTION_MODEL(v->selection), f);
     gtk_list_view_set_show_separators(GTK_LIST_VIEW(list), TRUE);
+    ui_tab_leaves(list);
     gtk_accessible_update_property(GTK_ACCESSIBLE(list), GTK_ACCESSIBLE_PROPERTY_LABEL, "Commits", -1);
     GtkWidget *scroll = gtk_scrolled_window_new();
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), list);
-    gtk_widget_set_size_request(scroll, 320, 160);
+    gtk_widget_set_size_request(scroll, 320, 100);
     return scroll;
 }
 
@@ -132,6 +134,7 @@ static GtkWidget *build_behaviours(CommitsView *v)
     for (size_t i = 0; i < G_N_ELEMENTS(columns); i++)
         ui_add_column(GTK_COLUMN_VIEW(v->table), &columns[i]);
     gtk_widget_add_css_class(v->table, "data-table");
+    ui_tab_leaves(v->table);
     gtk_accessible_update_property(GTK_ACCESSIBLE(v->table), GTK_ACCESSIBLE_PROPERTY_LABEL, "Behaviours",
                                    -1);
     g_signal_connect(v->table, "activate", G_CALLBACK(on_activate), v);
@@ -142,8 +145,8 @@ static GtkWidget *build_behaviours(CommitsView *v)
     v->header = gtk_box_new(GTK_ORIENTATION_VERTICAL, 18);
     gtk_widget_set_margin_top(v->header, 12);
     gtk_widget_set_margin_bottom(v->header, 6);
-    gtk_widget_set_margin_start(v->header, 12);
-    gtk_widget_set_margin_end(v->header, 12);
+    gtk_widget_set_margin_start(v->header, 6); /* as the cells of the table */
+    gtk_widget_set_margin_end(v->header, 6);
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_box_append(GTK_BOX(box), v->header);
     gtk_box_append(GTK_BOX(box), scroll);
@@ -153,7 +156,7 @@ static GtkWidget *build_behaviours(CommitsView *v)
     v->right = gtk_stack_new();
     gtk_stack_add_named(GTK_STACK(v->right), none, "none");
     gtk_stack_add_named(GTK_STACK(v->right), box, "group");
-    gtk_widget_set_size_request(v->right, 400, 200);
+    gtk_widget_set_size_request(v->right, 400, 120);
     return v->right;
 }
 
@@ -279,4 +282,25 @@ void commits_view_update(CommitsView *v, gboolean done)
         sync_behaviours(v);
     else if (done)
         gtk_single_selection_set_selected(v->selection, 0);
+}
+
+void commits_view_focus(CommitsView *v)
+{
+    ui_focus_selected(v->list);
+}
+
+char *commits_view_status(CommitsView *v)
+{
+    if (!v->session || !v->session->trace.repo)
+        return g_strdup("");
+    size_t n, commits = 0, behaviours = 0;
+    bt_commit_group *const *groups = bt_commits_sorted(v->session->commits, &n);
+    for (size_t i = 0; i < n; i++) {
+        if (groups[i]->kind == BT_GROUP_COMMIT) {
+            commits++;
+            behaviours += groups[i]->set.n;
+        }
+    }
+    return g_strdup_printf("%zu %s, %zu %s", commits, commits == 1 ? "commit" : "commits", behaviours,
+                           behaviours == 1 ? "behaviour" : "behaviours");
 }

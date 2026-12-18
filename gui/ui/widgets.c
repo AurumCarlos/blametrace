@@ -38,6 +38,11 @@ GtkWidget *ui_value(const char *text)
     gtk_label_set_selectable(GTK_LABEL(l), TRUE);
     gtk_label_set_wrap(GTK_LABEL(l), TRUE);
     gtk_label_set_wrap_mode(GTK_LABEL(l), PANGO_WRAP_WORD_CHAR);
+    /* A hyphen added where a path or a hash is cut would look part of it. */
+    PangoAttrList *attrs = pango_attr_list_new();
+    pango_attr_list_insert(attrs, pango_attr_insert_hyphens_new(FALSE));
+    gtk_label_set_attributes(GTK_LABEL(l), attrs);
+    pango_attr_list_unref(attrs);
     gtk_widget_set_hexpand(l, TRUE);
     return l;
 }
@@ -137,6 +142,33 @@ GtkWidget *ui_status_page(const char *title, const char *description, GtkWidget 
     gtk_widget_add_css_class(p, "compact");
     gtk_widget_set_vexpand(p, TRUE);
     return p;
+}
+
+void ui_tab_leaves(GtkWidget *view)
+{
+#if GTK_CHECK_VERSION(4, 12, 0)
+    g_object_set(view, "tab-behavior", GTK_LIST_TAB_ITEM, NULL);
+#else
+    (void)view;
+#endif
+}
+
+void ui_focus_selected(GtkWidget *view)
+{
+    if (!gtk_widget_get_mapped(view))
+        return;
+    /* Before GTK 4.12, the focus goes to the row that had it last. */
+#if GTK_CHECK_VERSION(4, 12, 0)
+    gboolean table = GTK_IS_COLUMN_VIEW(view);
+    GtkSelectionModel *m = table ? gtk_column_view_get_model(GTK_COLUMN_VIEW(view))
+                                 : gtk_list_view_get_model(GTK_LIST_VIEW(view));
+    guint i = gtk_single_selection_get_selected(GTK_SINGLE_SELECTION(m));
+    if (i != GTK_INVALID_LIST_POSITION && table)
+        gtk_column_view_scroll_to(GTK_COLUMN_VIEW(view), i, NULL, GTK_LIST_SCROLL_FOCUS, NULL);
+    else if (i != GTK_INVALID_LIST_POSITION)
+        gtk_list_view_scroll_to(GTK_LIST_VIEW(view), i, GTK_LIST_SCROLL_FOCUS, NULL);
+#endif
+    gtk_widget_grab_focus(view);
 }
 
 void ui_close_on_escape(GtkWidget *window)

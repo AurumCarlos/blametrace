@@ -205,13 +205,18 @@ static void reset_values(GtkStringList *list)
 
 /* ---- search bar ------------------------------------------------------- */
 
+void events_view_focus(EventsView *v)
+{
+    ui_focus_selected(v->table);
+}
+
 void events_view_search(EventsView *v, gboolean show)
 {
     gtk_search_bar_set_search_mode(GTK_SEARCH_BAR(v->search_bar), show);
     if (show)
         gtk_widget_grab_focus(v->entry);
-    else if (v->session)
-        gtk_widget_grab_focus(v->table);
+    else
+        events_view_focus(v);
 }
 
 static gboolean on_escape(GtkWidget *w, GVariant *args, gpointer data)
@@ -311,6 +316,7 @@ static void build_table(EventsView *v)
     GtkSorter *sorter = gtk_column_view_get_sorter(GTK_COLUMN_VIEW(v->table));
     gtk_sort_list_model_set_sorter(sorted, sorter);
     gtk_widget_add_css_class(v->table, "data-table");
+    ui_tab_leaves(v->table);
     gtk_accessible_update_property(GTK_ACCESSIBLE(v->table), GTK_ACCESSIBLE_PROPERTY_LABEL, "Events", -1);
     g_signal_connect_swapped(v->selection, "notify::selected-item", G_CALLBACK(on_selected), v);
 }
@@ -337,7 +343,7 @@ EventsView *events_view_new(void (*status_changed)(gpointer), gpointer data)
     gtk_stack_add_named(GTK_STACK(v->list_stack), scroll, "rows");
     gtk_stack_add_named(GTK_STACK(v->list_stack), ui_status_page("No events match the filter", NULL, clear),
                         "nomatch");
-    gtk_widget_set_size_request(v->list_stack, 280, 160);
+    gtk_widget_set_size_request(v->list_stack, 280, 100);
 
     v->paned = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
     gtk_paned_set_start_child(GTK_PANED(v->paned), v->list_stack);
