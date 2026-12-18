@@ -1,0 +1,340 @@
+#include "window.h"
+
+#include "banner.h"
+
+struct _BtWindow {
+    AdwApplicationWindow parent_instance;
+    GtkWidget *banner;
+    GtkWidget *pages;          /* AdwViewStack */
+    GtkWidget *search_button;
+    GtkWidget *status, *state; /* both ends of the status bar */
+    EventsView *events;
+    Session *session;          /* shown */
+    GCancellable *loading;     /* of the session being read */
+    char *error;               /* shown in the banner, before warnings */
+    char *dismissed;           /* banner text the user closed */
+};
+
+G_DEFINE_FINAL_TYPE(BtWindow, bt_window, ADW_TYPE_APPLICATION_WINDOW)
+
+/* ---- banner and status bar -------------------------------------------- */
+
+static void update_banner(BtWindow *w)
+{
+    g_autofree char *warning = w->session ? bt_banner_text(&w->session->trace) : NULL;
+    const char *text = w->error ? w->error : warning;
+    g_autofree char *valid = text ? g_utf8_make_valid(text, -1) : NULL;
+    gboolean show = valid && g_strcmp0(valid, w->dismissed) != 0;
+    if (show)
+        adw_banner_set_title(ADW_BANNER(w->banner), valid);
+    adw_banner_set_revealed(ADW_BANNER(w->banner), show);
+}
+
+static void on_dismiss(BtWindow *w)
+{
+    g_free(w->dismissed);
+    w->dismissed = g_strdup(adw_banner_get_title(ADW_BANNER(w->banner)));
+    g_clear_pointer(&w->error, g_free);
+    update_banner(w);
+}
+
+static void show_error(BtWindow *w, const char *message)
+{
+    g_free(w->error);
+    w->error = g_strdup(message);
+    g_clear_pointer(&w->dismissed, g_free);
+    update_banner(w);
+}
+
+static char *describe_state(const Session *s)
+{
+    if (s->loading)
+        return g_strdup_printf("%s: loading", s->name);
+    if (s->trace.has_exit)
+        return g_strdup_printf("%s: exited with status %d", s->name, s->trace.exit_status);
+    return g_strdup_printf("%s: interrupted", s->name);
+}
+
+static void update_status(gpointer data)
+{
+    BtWindow *w = data;
+    g_autofree char *left = events_view_status(w->events);
+    g_autofree char *right = w->session ? describe_state(w->session) : NULL;
+    ui_set_text(w->status, left);
+    ui_set_text(w->state, right);
+}
+
+/* ---- traces ----------------------------------------------------------- */
+
+static void install(BtWindow *w, Session *s)
+{
+    session_ref(s);
+    session_unref(w->session);
+    w->session = s;
+    g_clear_pointer(&w->error, g_free);
+    g_clear_pointer(&w->dismissed, g_free);
+    g_autofree char *name = g_utf8_make_valid(s->name, -1);
+    g_autofree char *title = g_strdup_printf("%s - Blametrace", name);
+    gtk_window_set_title(GTK_WINDOW(w), title);
+    events_view_set_session(w->events, s);
+}
+
+static void on_loaded(Session *s, gboolean done, const GError *error, gpointer data)
+{
+    BtWindow *w = data;
+    const bt_trace *t = &s->trace;
+    /* The current trace stays until the new one proves to be a trace. */
+    if (w->session != s && (t->meta || t->n))
+        install(w, s);
+    if (w->session == s)
+        events_view_update(w->events, done);
+    if (done) {
+        g_autofree char *message = NULL;
+        if (error)
+            message = g_strdup_printf("Cannot read %s: %s", s->name, error->message);
+        else if (t->error)
+            message = g_strdup_printf("%s, %s", s->name, t->error);
+        if (message)
+            show_error(w, message);
+        g_clear_object(&w->loading);
+    }
+    update_banner(w);
+    update_status(w);
+}
+
+static void cancel_loading(BtWindow *w)
+{
+    if (w->loading)
+        g_cancellable_cancel(w->loading);
+    g_clear_object(&w->loading);
+}
+
+void bt_window_open(BtWindow *w, GFile *file)
+{
+    g_autofree char *name = g_file_get_basename(file);
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GFileInputStream) in = g_file_read(file, NULL, &error);
+    if (!in) {
+        g_autofree char *message = g_strdup_printf("Cannot open %s: %s", name, error->message);
+        show_error(w, message);
+        return;
+    }
+    cancel_loading(w);
+    w->loading = g_cancellable_new();
+    Session *s = session_new(name);
+    session_load(s, G_INPUT_STREAM(in), w->loading, on_loaded, w);
+    session_unref(s);
+}
+
+/* ---- actions ---------------------------------------------------------- */
+
+static void on_file_chosen(GObject *source, GAsyncResult *res, gpointer data)
+{
+    g_autoptr(BtWindow) w = data;
+    g_autoptr(GFile) file = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(source), res, NULL);
+    if (file)
+        bt_window_open(w, file);
+}
+
+static void action_open(GtkWidget *widget, const char *name, GVariant *arg)
+{
+    (void)name;
+    (void)arg;
+    g_autoptr(GtkFileDialog) d = ui_trace_dialog("Open Trace");
+    gtk_file_dialog_open(d, GTK_WINDOW(widget), NULL, on_file_chosen, g_object_ref(widget));
+}
+
+static void action_find(GtkWidget *widget, const char *name, GVariant *arg)
+{
+    (void)name;
+    (void)arg;
+    BtWindow *w = BT_WINDOW(widget);
+    if (!w->session)
+        return;
+    bt_window_show_page(w, "events");
+    events_view_search(w->events, TRUE);
+}
+
+static void action_page(GtkWidget *widget, const char *name, GVariant *arg)
+{
+    (void)name;
+    bt_window_show_page(BT_WINDOW(widget), g_variant_get_string(arg, NULL));
+}
+
+static void action_shortcuts(GtkWidget *widget, const char *name, GVariant *arg)
+{
+    (void)name;
+    (void)arg;
+    bt_shortcuts_show(GTK_WINDOW(widget));
+}
+
+static void action_about(GtkWidget *widget, const char *name, GVariant *arg)
+{
+    (void)name;
+    (void)arg;
+    adw_show_about_window(GTK_WINDOW(widget), "application-name", "Blametrace", "developer-name",
+                          "Charles Roussel", "license-type", GTK_LICENSE_MIT_X11, "website",
+                          "https://github.com/AurumCarlos/blametrace", NULL);
+}
+
+/* ---- window ----------------------------------------------------------- */
+
+static void on_page(BtWindow *w)
+{
+    const char *page = adw_view_stack_get_visible_child_name(ADW_VIEW_STACK(w->pages));
+    gtk_widget_set_sensitive(w->search_button, g_strcmp0(page, "events") == 0);
+}
+
+static GtkWidget *build_header(BtWindow *w)
+{
+    GtkWidget *bar = adw_header_bar_new();
+    GtkWidget *open = gtk_button_new_with_label("Open");
+    gtk_actionable_set_action_name(GTK_ACTIONABLE(open), "win.open");
+    gtk_widget_set_tooltip_text(open, "Open Trace");
+    adw_header_bar_pack_start(ADW_HEADER_BAR(bar), open);
+
+    g_autoptr(GMenu) menu = g_menu_new();
+    g_menu_append(menu, "_Keyboard Shortcuts", "win.shortcuts");
+    g_menu_append(menu, "_About Blametrace", "win.about");
+    GtkWidget *menu_button = gtk_menu_button_new();
+    gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(menu_button), "open-menu-symbolic");
+    gtk_menu_button_set_menu_model(GTK_MENU_BUTTON(menu_button), G_MENU_MODEL(menu));
+    gtk_menu_button_set_primary(GTK_MENU_BUTTON(menu_button), TRUE);
+    gtk_widget_set_tooltip_text(menu_button, "Main Menu");
+    adw_header_bar_pack_end(ADW_HEADER_BAR(bar), menu_button);
+
+    w->search_button = gtk_toggle_button_new();
+    gtk_button_set_icon_name(GTK_BUTTON(w->search_button), "system-search-symbolic");
+    gtk_widget_set_tooltip_text(w->search_button, "Search and Filter");
+    g_object_bind_property(events_view_search_bar(w->events), "search-mode-enabled", w->search_button, "active",
+                           G_BINDING_BIDIRECTIONAL | G_BINDING_SYNC_CREATE);
+    adw_header_bar_pack_end(ADW_HEADER_BAR(bar), w->search_button);
+
+    GtkWidget *switcher = adw_view_switcher_new();
+    adw_view_switcher_set_stack(ADW_VIEW_SWITCHER(switcher), ADW_VIEW_STACK(w->pages));
+    adw_view_switcher_set_policy(ADW_VIEW_SWITCHER(switcher), ADW_VIEW_SWITCHER_POLICY_WIDE);
+    adw_header_bar_set_title_widget(ADW_HEADER_BAR(bar), switcher);
+    return bar;
+}
+
+static GtkWidget *build_status_bar(BtWindow *w)
+{
+    GtkWidget *bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+    gtk_widget_add_css_class(bar, "toolbar");
+    w->status = ui_label("", "numeric");
+    w->state = ui_label("", "dim-label");
+    gtk_label_set_ellipsize(GTK_LABEL(w->state), PANGO_ELLIPSIZE_MIDDLE);
+    gtk_label_set_xalign(GTK_LABEL(w->state), 1);
+    gtk_widget_set_hexpand(w->state, TRUE);
+    gtk_widget_set_margin_start(w->status, 6);
+    gtk_widget_set_margin_end(w->state, 6);
+    gtk_box_append(GTK_BOX(bar), w->status);
+    gtk_box_append(GTK_BOX(bar), w->state);
+    return bar;
+}
+
+static void set_paned(AdwBreakpoint *bp, GtkPaned *paned, GtkOrientation orientation, int position)
+{
+    GValue v = G_VALUE_INIT;
+    g_value_init(&v, GTK_TYPE_ORIENTATION);
+    g_value_set_enum(&v, orientation);
+    adw_breakpoint_add_setter(bp, G_OBJECT(paned), "orientation", &v);
+    g_value_unset(&v);
+    g_value_init(&v, G_TYPE_INT);
+    g_value_set_int(&v, position);
+    adw_breakpoint_add_setter(bp, G_OBJECT(paned), "position", &v);
+    g_value_unset(&v);
+}
+
+static void bt_window_init(BtWindow *w)
+{
+    gtk_window_set_default_size(GTK_WINDOW(w), 1360, 820);
+    gtk_widget_set_size_request(GTK_WIDGET(w), 480, 400);
+    gtk_window_set_title(GTK_WINDOW(w), "Blametrace");
+
+    w->status = NULL;
+    w->pages = adw_view_stack_new();
+    GtkWidget *status_bar = build_status_bar(w);
+    w->events = events_view_new(update_status, w);
+    adw_view_stack_add_titled_with_icon(ADW_VIEW_STACK(w->pages), events_view_widget(w->events), "events",
+                                        "Events", "view-list-symbolic");
+
+    w->banner = adw_banner_new("");
+    adw_banner_set_use_markup(ADW_BANNER(w->banner), FALSE);
+    adw_banner_set_button_label(ADW_BANNER(w->banner), "Dismiss");
+    g_signal_connect_swapped(w->banner, "button-clicked", G_CALLBACK(on_dismiss), w);
+
+    GtkWidget *view = adw_toolbar_view_new();
+    adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(view), build_header(w));
+    adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(view), w->banner);
+    adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(view), w->pages);
+    adw_toolbar_view_add_bottom_bar(ADW_TOOLBAR_VIEW(view), status_bar);
+    adw_toolbar_view_set_top_bar_style(ADW_TOOLBAR_VIEW(view), ADW_TOOLBAR_RAISED_BORDER);
+    adw_toolbar_view_set_bottom_bar_style(ADW_TOOLBAR_VIEW(view), ADW_TOOLBAR_RAISED_BORDER);
+    adw_application_window_set_content(ADW_APPLICATION_WINDOW(w), view);
+
+    /* Narrow window: the detail goes below the list. All the columns next to
+     * the narrowest detail need about 1080 px. */
+    AdwBreakpoint *narrow = adw_breakpoint_new(adw_breakpoint_condition_parse("max-width: 1080px"));
+    set_paned(narrow, events_view_paned(w->events), GTK_ORIENTATION_VERTICAL, 300);
+    adw_application_window_add_breakpoint(ADW_APPLICATION_WINDOW(w), narrow);
+
+    g_signal_connect_swapped(w->pages, "notify::visible-child", G_CALLBACK(on_page), w);
+    update_status(w);
+}
+
+static void bt_window_dispose(GObject *o)
+{
+    BtWindow *w = BT_WINDOW(o);
+    cancel_loading(w);
+    g_clear_pointer(&w->session, session_unref);
+    g_clear_pointer(&w->error, g_free);
+    g_clear_pointer(&w->dismissed, g_free);
+    G_OBJECT_CLASS(bt_window_parent_class)->dispose(o);
+}
+
+static void bt_window_class_init(BtWindowClass *klass)
+{
+    G_OBJECT_CLASS(klass)->dispose = bt_window_dispose;
+    GtkWidgetClass *wc = GTK_WIDGET_CLASS(klass);
+    gtk_widget_class_install_action(wc, "win.open", NULL, action_open);
+    gtk_widget_class_install_action(wc, "win.find", NULL, action_find);
+    gtk_widget_class_install_action(wc, "win.page", "s", action_page);
+    gtk_widget_class_install_action(wc, "win.shortcuts", NULL, action_shortcuts);
+    gtk_widget_class_install_action(wc, "win.about", NULL, action_about);
+}
+
+BtWindow *bt_window_new(GtkApplication *app)
+{
+    return g_object_new(BT_TYPE_WINDOW, "application", app, NULL);
+}
+
+void bt_window_show_page(BtWindow *w, const char *name)
+{
+    adw_view_stack_set_visible_child_name(ADW_VIEW_STACK(w->pages), name);
+}
+
+Session *bt_window_get_session(BtWindow *w)
+{
+    return w->session;
+}
+
+EventsView *bt_window_get_events(BtWindow *w)
+{
+    return w->events;
+}
+
+const char *bt_window_get_banner(BtWindow *w)
+{
+    return adw_banner_get_revealed(ADW_BANNER(w->banner)) ? adw_banner_get_title(ADW_BANNER(w->banner)) : "";
+}
+
+const char *bt_window_get_status(BtWindow *w)
+{
+    return gtk_label_get_text(GTK_LABEL(w->status));
+}
+
+const char *bt_window_get_state(BtWindow *w)
+{
+    return gtk_label_get_text(GTK_LABEL(w->state));
+}
