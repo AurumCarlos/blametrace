@@ -525,3 +525,66 @@ directory) is done on all the exit paths. On a signal:
 A `kill -9` cannot be caught. In that case, the worktree stays in
 `$TMPDIR`, and `git worktree prune` removes it once the directory is
 deleted.
+
+## Graphical interface
+
+### A separate program
+
+`blametrace-gui` is another binary, so that `blametrace` still depends only
+on elfutils, and the Makefile asks pkg-config about GTK only when a GUI
+target is built. It shares the trace reader and the comparison of
+behaviours with `blametrace` through a static library, `libblametrace.a`,
+which contains neither ptrace nor libdw code.
+
+It does not trace: it starts `blametrace run --json --output-fd 3` and
+reads the pipe asynchronously. A crash of the interface cannot corrupt a
+trace, and what it shows is exactly what the command line records. Stopping
+a program sends SIGTERM to `blametrace`; the kernel then kills the traced
+processes (`PTRACE_O_EXITKILL`). SIGINT and SIGTERM close the windows of the
+GUI, so that the program does not outlive it.
+
+### What is tested, and where
+
+Filters, grouping by commit, excerpts and messages are plain C in
+`gui/core/`, covered by `make check` without GTK. `make check-gui` drives the
+real widgets under Xvfb. GTK criticals are fatal there and GTK warnings are
+failures: a child that does not fit in the smallest window is one.
+
+### Versions
+
+The code targets GTK 4.10 and libadwaita 1.4. `GDK_VERSION_MIN_REQUIRED`
+and its libadwaita equivalent silence the deprecations that came later, so
+that `-Werror` stays on. Two things depend on the version, at compile time:
+
+- shortcuts: `AdwShortcutsDialog` from libadwaita 1.8, `GtkShortcutsWindow`
+  before. `-DBT_OLD_SHORTCUTS` builds the second one with a recent
+  libadwaita, to test it;
+- scrolling a list to a row, and Tab leaving a list: GTK 4.12.
+
+### Which version of the source
+
+The line number of an event is only right in one version of the file:
+
+- clean work tree: the recorded revision;
+- modified work tree: the blamed commit, with the line it had there, since
+  local changes may have shifted the lines;
+- uncommitted line: the file on disk, the only one that has it.
+
+The title of the excerpt always says which one is shown.
+
+### "Attributed", not "introduced"
+
+The Commits page says that a behaviour is attributed to a commit. The blame
+gives the last commit that changed the line, which is not always the one
+that introduced the behaviour: only `bisect` can tell.
+
+### Layout
+
+The detail goes below the list when the window is narrower than 1080 px:
+this is what the columns, with whole dates, need next to the narrowest
+detail. Colours are the named ones of libadwaita, and only mark errors,
+added and removed behaviours, the retained frame and the current line. The
+style sheet only has the last one.
+
+A hash comes from the trace, which is a file like any other: it is checked
+to be hexadecimal before it becomes an argument of git.

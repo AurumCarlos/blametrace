@@ -57,6 +57,24 @@ if ! eval "$DISPLAY_RUN" '"$BT_GUI_TEST"' '"$TMP"' 2> "$TMP/gui.err"; then
     cat "$TMP/gui.err" >&2
     fail "test_gui failed"
 fi
+
+# The program itself: it opens a trace, and closes when told to. The trace
+# is a FIFO, so that writing it waits for the GUI to open it.
+if [ -z "${BT_ONLY:-}" ]; then
+    mkfifo "$TMP/fifo.jsonl"
+    cat > "$TMP/smoke.sh" <<'EOF'
+timeout 60 "$BT_GUI" "$1/fifo.jsonl" &
+timeout 30 sh -c 'cat "$1/toy.jsonl" > "$1/fifo.jsonl"' sh "$1" || exit 1
+kill -TERM $!
+wait $!
+EOF
+    eval "$DISPLAY_RUN" 'sh "$TMP/smoke.sh" "$TMP"' 2> "$TMP/smoke.err" || {
+        cat "$TMP/smoke.err" >&2
+        fail "blametrace-gui did not open a trace and close"
+    }
+    cat "$TMP/smoke.err" >> "$TMP/gui.err"
+    echo "gui: program    ok" >&2
+fi
 cat "$TMP/gui.err" >&2
 # Warnings about widgets are bugs too (those about the missing session
 # services are not).

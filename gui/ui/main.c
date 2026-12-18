@@ -1,9 +1,23 @@
 /* blametrace-gui [TRACE.jsonl...] */
+#include <glib-unix.h>
+
 #include "window.h"
+
+/* As if the windows were closed, which also ends a program being run. */
+static gboolean on_signal(gpointer app)
+{
+    GList *windows = g_list_copy(gtk_application_get_windows(app));
+    for (GList *l = windows; l; l = l->next)
+        gtk_window_destroy(l->data);
+    g_list_free(windows);
+    return G_SOURCE_CONTINUE;
+}
 
 static void on_startup(GtkApplication *app)
 {
     bt_shortcuts_install(app);
+    g_unix_signal_add(SIGINT, on_signal, app);
+    g_unix_signal_add(SIGTERM, on_signal, app);
 }
 
 static void on_activate(GtkApplication *app)
