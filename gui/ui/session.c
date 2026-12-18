@@ -107,6 +107,7 @@ struct _BtItem {
     Session *session;
     gpointer value;
     guint count;
+    gboolean tag;
 };
 
 G_DEFINE_FINAL_TYPE(BtItem, bt_item, G_TYPE_OBJECT)
@@ -145,6 +146,24 @@ bt_commit_group *bt_item_group(gpointer item)
     return BT_ITEM(item)->value;
 }
 
+BtItem *bt_item_new_tagged(Session *s, gpointer value, guint count, gboolean tag)
+{
+    BtItem *item = bt_item_new(s, value);
+    item->count = count;
+    item->tag = tag;
+    return item;
+}
+
+gboolean bt_item_tag(gpointer item)
+{
+    return BT_ITEM(item)->tag;
+}
+
+Session *bt_item_session(gpointer item)
+{
+    return BT_ITEM(item)->session;
+}
+
 guint bt_item_count(gpointer item)
 {
     return BT_ITEM(item)->count;
@@ -157,8 +176,7 @@ void bt_items_sync(GListStore *store, Session *s, const gpointer *values, const 
         gboolean same = have && have->value == values[i];
         if (same && have->count == counts[i])
             continue;
-        g_autoptr(BtItem) item = bt_item_new(s, values[i]);
-        item->count = counts[i];
+        g_autoptr(BtItem) item = bt_item_new_tagged(s, values[i], counts[i], FALSE);
         g_list_store_splice(store, i, same ? 1 : 0, (gpointer *)&item, 1);
     }
 }

@@ -1,5 +1,7 @@
 #include "widgets.h"
 
+#include "session.h"
+
 void ui_set_text(GtkWidget *label, const char *text)
 {
     if (!text)
@@ -103,6 +105,27 @@ GtkColumnViewColumn *ui_add_column(GtkColumnView *view, const UiColumn *col)
     gtk_column_view_append_column(view, c);
     g_object_unref(c); /* the view has its own reference */
     return c;
+}
+
+void ui_bind_call(GtkWidget *l, gpointer item)
+{
+    ui_set_text(l, bt_item_rec(item)->call);
+    gtk_widget_set_tooltip_text(l, gtk_label_get_text(GTK_LABEL(l)));
+}
+
+void ui_bind_location(GtkWidget *l, gpointer item)
+{
+    const bt_rec *r = bt_item_rec(item);
+    g_autofree char *s = r->file ? g_strdup_printf("%s:%d", r->file, r->line) : NULL;
+    ui_set_text(l, s);
+}
+
+/* Not the value: it may differ between the events of one behaviour. */
+void ui_bind_outcome(GtkWidget *l, gpointer item)
+{
+    const bt_rec *r = bt_item_rec(item);
+    ui_set_text(l, r->outcome == BT_OUTCOME_OK ? "ok" : r->result);
+    ui_set_class(l, "error", r->outcome == BT_OUTCOME_ERROR);
 }
 
 GtkWidget *ui_status_page(const char *title, const char *description, GtkWidget *child)
