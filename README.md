@@ -4,6 +4,8 @@
 
 **A `git blame` for the actions of a program.**
 
+![blametrace-gui: opening a trace, the stack, source and blame of a connection, the commits, then the comparison with an older trace](docs/screenshots/gui-demo.gif)
+
 `blametrace` runs a program under `ptrace` and intercepts its important
 system calls: opening files, connecting to the network and starting
 programs. For each call, it walks up the call stack with libdwfl and keeps
@@ -17,15 +19,7 @@ openat("toy.conf", O_RDONLY) = 3  <- config.c:10 load_config()  <- 7f7897e "load
 connect(127.0.0.1:40697) = 0  <- net.c:23 send_metrics()  <- be2a798 "add telemetry" (Carol, 2024-06-15)
 ```
 
-[`blametrace-gui`](#graphical-interface) shows the same traces in a window:
-
-![Events of a trace, with the stack, the blame and the source of the selected one (dark style)](docs/screenshots/events.png)
-
-![Commits of a trace, with the behaviours attributed to each (light style)](docs/screenshots/commits.png)
-
-The demo, [`demo/demo.sh`](demo/demo.sh), plays `run`, `diff` and `bisect`
-on a small repository that it rebuilds each time. Replay its recording with
-`asciinema play demo/demo.cast`.
+[`blametrace-gui`](#graphical-interface) shows the same traces in a window.
 
 Two modes build on these traces:
 
@@ -93,6 +87,12 @@ their frames are only walked through.
 ---
 
 ## Usage
+
+![blametrace in a terminal: run, diff, then bisect](demo/demo.gif)
+
+This demo, [`demo/demo.sh`](demo/demo.sh), plays `run`, `diff` and `bisect`
+on a small repository that it rebuilds each time. Replay its recording with
+`asciinema play demo/demo.cast`.
 
 All the examples below are real output, obtained on the toy repository of
 the tests (`sh tests/fixtures/make_repo.sh /tmp/demo/toy`). It contains
@@ -341,6 +341,22 @@ information.
 
 `bisect`, `--rule` and the other options of `run` are only available on the
 command line. The trace of a program run from the GUI is not saved.
+
+The recording at the top of this page is made by
+[`demo/gui-demo.sh`](demo/gui-demo.sh), which needs `xvfb-run`, `xdotool` and
+`ffmpeg`.
+
+---
+
+## Screenshots
+
+Events, dark style:
+
+![Events of a trace, with the stack, the blame and the source of the selected one (dark style)](docs/screenshots/events.png)
+
+Commits, light style:
+
+![Commits of a trace, with the behaviours attributed to each (light style)](docs/screenshots/commits.png)
 
 ---
 

@@ -7,7 +7,7 @@
 #
 # Record it (from the top of the repository):
 #   asciinema rec --overwrite --window-size 136x34 -c demo/demo.sh demo/demo.cast
-#   agg --idle-time-limit 3 demo/demo.cast demo/demo.gif
+#   agg --idle-time-limit 2 --cols 112 --rows 34 --font-size 18 demo/demo.cast demo/demo.gif
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
