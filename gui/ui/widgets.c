@@ -116,6 +116,14 @@ GtkWidget *ui_status_page(const char *title, const char *description, GtkWidget 
     return p;
 }
 
+GtkWidget *ui_no_trace_page(void)
+{
+    GtkWidget *open = gtk_button_new_with_label("Open Trace");
+    gtk_actionable_set_action_name(GTK_ACTIONABLE(open), "win.open");
+    gtk_widget_set_halign(open, GTK_ALIGN_CENTER);
+    return ui_status_page("No Trace Open", "Open a file written by blametrace run --json.", open);
+}
+
 GtkFileDialog *ui_trace_dialog(const char *title)
 {
     GtkFileDialog *d = gtk_file_dialog_new();

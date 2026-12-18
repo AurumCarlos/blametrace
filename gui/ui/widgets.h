@@ -33,6 +33,9 @@ GtkColumnViewColumn *ui_add_column(GtkColumnView *view, const UiColumn *col);
 /* "No Trace Open" and the like. */
 GtkWidget *ui_status_page(const char *title, const char *description, GtkWidget *child);
 
+/* The same for every page without a trace. */
+GtkWidget *ui_no_trace_page(void);
+
 /* File dialog for *.jsonl traces. */
 GtkFileDialog *ui_trace_dialog(const char *title);
 

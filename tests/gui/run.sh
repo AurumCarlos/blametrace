@@ -26,6 +26,7 @@ rm toy
 build_toy "$TMP/dirty"
 TOY_PORT=$PORT bt run --json -o "$TMP/dirty.jsonl" -- ./toy > /dev/null 2>&1
 cd "$TMP/toy"
+(cd / && bt run --json -o "$TMP/norepo.jsonl" -- /bin/true 2> /dev/null)
 echo "this is not JSON" > "$TMP/garbage.jsonl"
 head -c 4000 "$TMP/toy.jsonl" > "$TMP/cut.jsonl"
 

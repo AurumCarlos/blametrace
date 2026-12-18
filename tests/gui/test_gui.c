@@ -383,6 +383,107 @@ static void test_source(void)
     CHECK(gtk_application_get_windows(app) == NULL);
 }
 
+/* First visible widget of a type. */
+static GtkWidget *find_type(GtkWidget *root, GType type)
+{
+    if (!gtk_widget_get_mapped(root))
+        return NULL;
+    if (G_TYPE_CHECK_INSTANCE_TYPE(root, type))
+        return root;
+    for (GtkWidget *c = gtk_widget_get_first_child(root); c; c = gtk_widget_get_next_sibling(c)) {
+        GtkWidget *found = find_type(c, type);
+        if (found)
+            return found;
+    }
+    return NULL;
+}
+
+static const bt_commit_group *commit_at(GListModel *m, guint i)
+{
+    g_autoptr(GObject) item = g_list_model_get_item(m, i);
+    return item ? bt_item_group(item) : NULL;
+}
+
+static void test_commits(void)
+{
+    BtWindow *w = open_window("toy.jsonl");
+    WAIT(w, loaded);
+    gtk_widget_activate_action(GTK_WIDGET(w), "win.page", "s", "commits");
+    spin(300);
+    CHECK_STR(bt_window_get_page(w), "commits");
+    /* Newest first, then what has no commit. */
+    GtkSingleSelection *commits = commits_view_selection(bt_window_get_commits(w));
+    GListModel *m = G_LIST_MODEL(commits);
+    static const char *const authors[] = {"Frank", "Erin", "Carol", "Bob"};
+    CHECK(g_list_model_get_n_items(m) == G_N_ELEMENTS(authors) + 1);
+    for (guint i = 0; i < G_N_ELEMENTS(authors); i++)
+        CHECK_STR(commit_at(m, i)->first->author, authors[i]);
+    CHECK(commit_at(m, G_N_ELEMENTS(authors))->kind == BT_GROUP_NO_FRAME);
+    CHECK(gtk_single_selection_get_selected(commits) == 0);
+    CHECK(shows(w, "Behaviours attributed to this commit"));
+    CHECK(shows(w, "worker.c:"));
+
+    gtk_single_selection_set_selected(commits, 2);
+    spin(50);
+    CHECK(shows(w, "net.c:23"));
+    CHECK(shows(w, "connect(127.0.0.1:"));
+    CHECK(!shows(w, "worker.c:"));
+    CHECK(shows(w, "Show Commit"));
+    shoot(GTK_WIDGET(w), "commits");
+    gtk_window_set_default_size(GTK_WINDOW(w), 800, 820);
+    spin(300);
+    shoot(GTK_WIDGET(w), "commits-narrow");
+
+    /* Activating a behaviour goes to its event, whatever the filter. */
+    events_view_set_filter(bt_window_get_events(w), "toy.", NULL, BT_SHOW_ANY, NULL);
+    g_signal_emit_by_name(find_type(GTK_WIDGET(w), GTK_TYPE_COLUMN_VIEW), "activate", 0);
+    CHECK_STR(bt_window_get_page(w), "events");
+    CHECK_STR(events_view_selected(bt_window_get_events(w))->syscall, "connect");
+    bt_window_show_page(w, "commits");
+    gtk_single_selection_set_selected(commits, G_N_ELEMENTS(authors));
+    spin(50);
+    CHECK(!shows(w, "Show Commit"));
+    CHECK(shows(w, "ENOENT"));
+    close_window(w);
+
+    w = open_window("dirty.jsonl");
+    WAIT(w, loaded);
+    bt_window_show_page(w, "commits");
+    spin(100);
+    CHECK(commit_at(G_LIST_MODEL(commits_view_selection(bt_window_get_commits(w))), 0)->kind ==
+          BT_GROUP_UNCOMMITTED);
+    CHECK(shows(w, "Not committed yet"));
+    CHECK(shows(w, "config.c:10"));
+    close_window(w);
+
+    w = open_window("norepo.jsonl");
+    WAIT(w, loaded);
+    bt_window_show_page(w, "commits");
+    spin(100);
+    CHECK(shows(w, "No Repository"));
+    close_window(w);
+}
+
+/* The lists of a session that grows keep their items and their order. */
+static void test_sync(void)
+{
+    g_autoptr(GListStore) store = g_list_store_new(BT_TYPE_ITEM);
+    Session *s = session_new("sync");
+    char a, b, c;
+    bt_items_sync(store, s, (gpointer[]){&a, &c}, (guint[]){1, 1}, 2);
+    g_autoptr(GObject) first = g_list_model_get_item(G_LIST_MODEL(store), 0);
+    bt_items_sync(store, s, (gpointer[]){&a, &b, &c}, (guint[]){1, 1, 5}, 3);
+    CHECK(g_list_model_get_n_items(G_LIST_MODEL(store)) == 3);
+    const gpointer want[] = {&a, &b, &c};
+    for (guint i = 0; i < 3; i++) {
+        g_autoptr(GObject) item = g_list_model_get_item(G_LIST_MODEL(store), i);
+        CHECK((gpointer)bt_item_rec(item) == want[i]);
+        CHECK(bt_item_count(item) == (i == 2 ? 5 : 1));
+        CHECK(i != 0 || item == first);
+    }
+    session_unref(s);
+}
+
 static void test_errors(void)
 {
     BtWindow *w = open_window("garbage.jsonl");
@@ -444,6 +545,8 @@ static void on_activate(void)
         {"empty", test_empty},
         {"events", test_events},
         {"source", test_source},
+        {"commits", test_commits},
+        {"sync", test_sync},
         {"errors", test_errors},
         {"shortcuts", test_shortcuts},
     };

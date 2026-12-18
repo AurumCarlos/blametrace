@@ -37,5 +37,10 @@ G_DECLARE_FINAL_TYPE(BtItem, bt_item, BT, ITEM, GObject)
 BtItem *bt_item_new(Session *s, gpointer value);
 bt_rec *bt_item_rec(gpointer item);
 bt_commit_group *bt_item_group(gpointer item);
+guint bt_item_count(gpointer item);
+/* Makes the store list `values`, each with its count. They must be in the
+ * same order as last time, with new ones possibly inserted: items that did
+ * not change are kept, with what the views know of them. */
+void bt_items_sync(GListStore *store, Session *s, const gpointer *values, const guint *counts, guint n);
 
 #endif

@@ -1,6 +1,6 @@
 #include "detail_pane.h"
 
-#include "commit_window.h"
+#include "commit_details.h"
 #include "describe.h"
 #include "excerpt.h"
 #include "source_view.h"
@@ -9,8 +9,7 @@ struct DetailPane {
     GtkWidget *root;    /* stack: "none", "event" */
     GtkWidget *scroll;
     SourceView *source; /* kept from one event to the next, with its cache */
-    Session *session;   /* owns rec */
-    const bt_rec *rec;  /* shown */
+    Session *session;   /* owns what is shown */
 };
 
 /* A section: title, then its content. */
@@ -109,13 +108,7 @@ static GtkWidget *build_stack(const bt_trace *t, const bt_rec *r)
     return grid;
 }
 
-static void on_show_commit(DetailPane *d)
-{
-    GtkRoot *window = gtk_widget_get_root(d->root);
-    commit_window_show(GTK_WINDOW(window), d->session->trace.repo, d->rec->commit);
-}
-
-static GtkWidget *build_blame(DetailPane *d, const bt_rec *r)
+static GtkWidget *build_blame(const bt_trace *t, const bt_rec *r)
 {
     if (r->frame < 0)
         return ui_label("No frame of the stack is in the repository.", "dim-label");
@@ -123,24 +116,7 @@ static GtkWidget *build_blame(DetailPane *d, const bt_rec *r)
         return ui_label("git could not blame this line.", "dim-label");
     if (r->uncommitted)
         return ui_label("This line is not committed yet.", NULL);
-    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
-    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-    gtk_box_append(GTK_BOX(row), ui_value(r->commit));
-    gtk_box_append(GTK_BOX(row), ui_copy_button(r->commit, "Copy Hash"));
-    gtk_box_append(GTK_BOX(box), row);
-    GtkWidget *summary = ui_label(r->summary, NULL);
-    gtk_label_set_wrap(GTK_LABEL(summary), TRUE);
-    gtk_label_set_selectable(GTK_LABEL(summary), TRUE);
-    gtk_box_append(GTK_BOX(box), summary);
-    g_autofree char *who = g_strdup_printf("%s, %s", r->author ? r->author : "?", r->date ? r->date : "?");
-    gtk_box_append(GTK_BOX(box), ui_label(who, "dim-label"));
-    if (bt_is_hash(r->commit)) {
-        GtkWidget *show = gtk_button_new_with_label("Show Commit");
-        gtk_widget_set_halign(show, GTK_ALIGN_START);
-        g_signal_connect_swapped(show, "clicked", G_CALLBACK(on_show_commit), d);
-        gtk_box_append(GTK_BOX(box), show);
-    }
-    return box;
+    return commit_details_new(t->repo, r);
 }
 
 void detail_pane_show(DetailPane *d, Session *s, const bt_rec *r)
@@ -149,7 +125,6 @@ void detail_pane_show(DetailPane *d, Session *s, const bt_rec *r)
         session_ref(s);
     session_unref(d->session);
     d->session = s;
-    d->rec = r;
     if (!s || !r) {
         gtk_stack_set_visible_child_name(GTK_STACK(d->root), "none");
         return;
@@ -175,7 +150,7 @@ void detail_pane_show(DetailPane *d, Session *s, const bt_rec *r)
         add_section(box, "Source", view);
     }
     if (s->trace.repo)
-        add_section(box, "Blame", build_blame(d, r));
+        add_section(box, "Blame", build_blame(&s->trace, r));
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(d->scroll), box);
     gtk_adjustment_set_value(gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(d->scroll)), 0);
     gtk_stack_set_visible_child_name(GTK_STACK(d->root), "event");
