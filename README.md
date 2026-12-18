@@ -17,7 +17,7 @@ openat("toy.conf", O_RDONLY) = 3  <- config.c:10 load_config()  <- 7f7897e "load
 connect(127.0.0.1:40697) = 0  <- net.c:23 send_metrics()  <- be2a798 "add telemetry" (Carol, 2024-06-15)
 ```
 
-`blametrace-gui` shows the same traces in a window:
+[`blametrace-gui`](#graphical-interface) shows the same traces in a window:
 
 ![Events of a trace, with the stack, the blame and the source of the selected one (dark style)](docs/screenshots/events.png)
 
@@ -36,7 +36,8 @@ Two modes build on these traces:
   does this program connect to that server?") by driving `git bisect run`
   in a temporary worktree.
 
-Platform: Linux x86-64. Language: C11. Only dependency: elfutils.
+Platform: Linux x86-64. Language: C11. Only dependency: elfutils, plus GTK 4
+and libadwaita for the optional graphical interface.
 
 ---
 
@@ -56,16 +57,30 @@ On Debian or Ubuntu, the packages are `libdw-dev`, `gcc`, `make`,
 The binary is self-contained. Copy `build/blametrace` to a directory of
 your `PATH`.
 
+The graphical interface is a separate program, which needs GTK 4 (4.10 or
+later) and libadwaita (1.4 or later):
+
+```sh
+pacman -S gtk4 libadwaita     # Debian, Ubuntu: libgtk-4-dev libadwaita-1-dev
+make gui                      # builds build/blametrace-gui
+```
+
+Copy it next to `blametrace`: it runs the one of its own directory, else
+the one of the `PATH`.
+
 Tests:
 
 ```sh
 make check      # unit tests + integration tests
 make asan       # same, rebuilt with -fsanitize=address,undefined
 make valgrind   # same, with blametrace under valgrind (leaks, memory errors)
+make check-gui  # drives the windows of the GUI
 ```
 
 The tests never access the Internet: the network test connects to a small
-server started on 127.0.0.1. The last target needs `valgrind`.
+server started on 127.0.0.1. `make valgrind` needs `valgrind`, and
+`make check-gui` needs a display or `xvfb-run` (Arch package
+`xorg-server-xvfb`). The other targets do not need GTK.
 
 **ptrace.** With `kernel.yama.ptrace_scope` set to 0 or 1 (the default on
 Arch), a process can trace its descendants, which is enough for
@@ -288,6 +303,47 @@ usage error.
 
 ---
 
+## Graphical interface
+
+```
+blametrace-gui [TRACE.jsonl...]
+```
+
+It opens traces written by `blametrace run --json -o FILE`, or runs a
+program and shows its events as they happen. It does not trace anything
+itself: it starts `blametrace` and reads its JSON output.
+
+- **Events** lists the system calls, with the arguments, the stack, the
+  blame and the source of the selected one. The source is shown in the
+  version the line number refers to, and its title says which. Search
+  filters by text, system call, result and author; filters stay active when
+  the search bar is closed, and the status bar says so.
+- **Commits** lists the commits that the behaviours are attributed to,
+  newest first. As in the text output, this is the last commit that changed
+  the line, not always the one that introduced the behaviour. Activating a
+  behaviour goes to its first event.
+- **Diff** compares two traces as `blametrace diff` does, with the default
+  normalizations.
+
+A banner reports what makes a trace incomplete or its attribution
+doubtful: io_uring, a modified work tree, a program without debug
+information.
+
+| shortcut | action |
+|---|---|
+| `Ctrl+O` | open a trace |
+| `Ctrl+R` | run a program |
+| `Ctrl+.` | stop the program |
+| `Ctrl+F` | search and filter (`Esc` closes the bar) |
+| `Alt+1`, `Alt+2`, `Alt+3` | Events, Commits, Diff |
+| `Ctrl+?` | list of the shortcuts |
+| `Ctrl+W` | close the window |
+
+`bisect`, `--rule` and the other options of `run` are only available on the
+command line. The trace of a program run from the GUI is not saved.
+
+---
+
 ## Real-world example
 
 curl, built from its official repository (HTTP only, without TLS,
@@ -366,6 +422,8 @@ diff:    A.jsonl, B.jsonl -> json -> normalize -> sets of keys -> +/- (blame of 
 
 bisect:  temporary worktree -> git bisect run -> blametrace __bisect-step
                                                  (build, run --json, --match)
+
+gui:     blametrace run --json --output-fd 3 -> pipe -> trace -> gui/core -> gui/ui
 ```
 
 One `.h` per module in `include/`, the implementation in `src/`:
@@ -385,10 +443,16 @@ One `.h` per module in `include/`, the implementation in `src/`:
 | `output` | text (colours, `--stack`) and JSON Lines rendering |
 | `json` | JSON writer and reader (surrogateescape for non-UTF-8 bytes) |
 | `normalize` | `REGEX=>REMPL` rules in POSIX ERE |
-| `diff` | behaviour keys and comparison of two traces |
+| `trace` | JSON Lines trace read piece by piece, in memory |
+| `behaviour` | behaviour keys, sets of behaviours and their comparison |
+| `diff` | the `diff` subcommand: reading, comparing, printing |
 | `bisect` | worktree, predicate, check of the bounds, guaranteed cleanup |
 | `cli`, `main` | options and subcommands |
 | `common`, `strmap` | errors, allocation, dynamic strings, hash table |
+
+The graphical interface is in `gui/`. `gui/core/` has what does not need
+GTK (filters, grouping by commit, source excerpts, banner and descriptions)
+and is tested by `make check`; `gui/ui/` has the widgets.
 
 The technical choices, the rejected options and the reasons are in
 [docs/DESIGN.md](docs/DESIGN.md).
@@ -409,8 +473,12 @@ user, run with `sh -c`.
   stripped, symbolic links), attribution and blame (modified tree, other
   revision, other repository), JSON, seccomp and ptrace modes, io_uring
   warning, diff, bisect (including interruption), demo script.
+- `tests/gui/`: the real windows under Xvfb, on traces of the toy
+  repository; a GTK warning is a failure. `BT_SHOTS=DIR make check-gui`
+  also writes screenshots in light and dark style.
 - The CI runs `make check`, `make asan` and `make valgrind` on Ubuntu, and
-  `make check` in an Arch Linux container.
+  `make check` in an Arch Linux container. It builds and tests the GUI in
+  an Arch Linux container and on Ubuntu 24.04.
 
 ---
 
@@ -464,6 +532,8 @@ user, run with `sh -c`.
   build must therefore work from a fresh checkout, and build time
   dominates. After a `kill -9` of blametrace, a worktree may remain:
   `git worktree prune` removes it once the temporary directory is deleted.
+- **GUI.** A trace is kept in memory: about 0.9 GB for 100,000 events. It
+  has only been tested under Xvfb.
 - **debuginfod.** It is off by default, so that no network access happens
   silently. `--debuginfod` allows it, to symbolize system libraries without
   debug packages.
