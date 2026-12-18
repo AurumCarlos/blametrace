@@ -35,6 +35,7 @@ export LC_ALL=C.UTF-8 GSETTINGS_BACKEND=memory GTK_A11Y=none GDK_BACKEND=x11
 export GSK_RENDERER="${GSK_RENDERER:-cairo}" LIBGL_ALWAYS_SOFTWARE=1
 # A GTK critical is a bug: stop on it.
 export G_DEBUG=fatal-criticals
+export BLAMETRACE_BIN="$BT_BIN" TOY_PORT="$PORT"
 DISPLAY_RUN=
 [ -n "${DISPLAY:-}" ] && [ -z "${BT_XVFB:-}" ] || DISPLAY_RUN="xvfb-run -a -s '-screen 0 1600x1000x24'"
 

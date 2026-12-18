@@ -5,6 +5,8 @@
  * DIR is prepared by run.sh. With BT_SHOTS=DIR2, also writes screenshots
  * there, light and dark. */
 #include <adwaita.h>
+#include <errno.h>
+#include <signal.h>
 #include <stdlib.h>
 
 #include "window.h"
@@ -266,7 +268,7 @@ static const char *current_line(GtkWidget *root)
     return NULL;
 }
 
-static GtkWindow *commit_window(BtWindow *parent)
+static GtkWindow *child_window(BtWindow *parent)
 {
     for (GList *l = gtk_application_get_windows(app); l; l = l->next) {
         if (gtk_window_get_transient_for(l->data) == GTK_WINDOW(parent))
@@ -293,7 +295,7 @@ static char *view_text(GtkWidget *root)
 
 static gboolean commit_loaded(BtWindow *w)
 {
-    GtkWindow *c = commit_window(w);
+    GtkWindow *c = child_window(w);
     g_autofree char *text = c ? view_text(GTK_WIDGET(c)) : NULL;
     return text && *text;
 }
@@ -319,7 +321,7 @@ static void test_source(void)
     GtkWidget *button = gtk_widget_get_ancestor(find_label(GTK_WIDGET(w), "Show Commit"), GTK_TYPE_BUTTON);
     g_signal_emit_by_name(button, "clicked");
     WAIT(w, commit_loaded);
-    GtkWindow *c = commit_window(w);
+    GtkWindow *c = child_window(w);
     g_autofree char *text = view_text(GTK_WIDGET(c));
     CHECK(strstr(text, "Author: Carol <carol@example.com>") != NULL);
     CHECK(strstr(text, "add telemetry") != NULL);
@@ -327,7 +329,7 @@ static void test_source(void)
     shoot(GTK_WIDGET(c), "commit");
     gtk_window_close(c);
     spin(50);
-    CHECK(commit_window(w) == NULL);
+    CHECK(child_window(w) == NULL);
 
     /* An event without any frame in the repository has no source. */
     events_view_select(v, event_for(w, "openat", "ld.so.cache"));
@@ -376,7 +378,7 @@ static void test_source(void)
     button = gtk_widget_get_ancestor(find_label(GTK_WIDGET(w), "Show Commit"), GTK_TYPE_BUTTON);
     g_signal_emit_by_name(button, "clicked");
     spin(300);
-    c = commit_window(w);
+    c = child_window(w);
     CHECK(c && find_label(GTK_WIDGET(c), "Cannot Show Commit"));
     /* It closes with its parent. */
     close_window(w);
@@ -464,6 +466,145 @@ static void test_commits(void)
     close_window(w);
 }
 
+static gboolean finished(BtWindow *w)
+{
+    return !bt_window_is_running(w);
+}
+
+static gboolean has_cat(BtWindow *w)
+{
+    Session *s = bt_window_get_session(w);
+    for (size_t i = 0; s && i < s->trace.n; i++) {
+        if (g_str_equal(s->trace.ev[i]->target, "toy.conf"))
+            return TRUE;
+    }
+    return FALSE;
+}
+
+static gboolean has_events(BtWindow *w)
+{
+    Session *s = bt_window_get_session(w);
+    return s && s->trace.n > 0;
+}
+
+static int gone_pid;
+
+static gboolean gone(BtWindow *w)
+{
+    (void)w;
+    return kill(gone_pid, 0) < 0 && errno == ESRCH;
+}
+
+static void start(BtWindow *w, RunSpec s)
+{
+    g_autoptr(GError) error = NULL;
+    CHECK(bt_window_run(w, &s, &error));
+    if (error)
+        g_printerr("%s\n", error->message);
+}
+
+static void test_argv(void)
+{
+    g_autoptr(GError) error = NULL;
+    RunSpec s = {(char *)"./toy", (char *)"a 'b  c' \"$HOME;\" --json", (char *)"/", TRUE};
+    g_auto(GStrv) v = run_spec_argv(&s, 3, &error);
+    static const char *const want[] = {"run", "--json", "--output-fd", "3", "--repo", "/", "--no-seccomp",
+                                       "--", "./toy", "a", "b  c", "$HOME;", "--json", NULL};
+    CHECK(v && g_strv_equal((const char *const *)v, want));
+    static const struct {
+        RunSpec s;
+        const char *error;
+    } bad[] = {
+        {{(char *)" ", NULL, (char *)"/", FALSE}, "Enter a program."},
+        {{(char *)"x", (char *)"'a", (char *)"/", FALSE}, "The arguments have an unmatched quote."},
+        {{(char *)"x", NULL, (char *)"/nonexistent", FALSE}, "The repository is not a directory."},
+    };
+    for (size_t i = 0; i < G_N_ELEMENTS(bad); i++) {
+        g_autoptr(GError) e = NULL;
+        CHECK(run_spec_argv(&bad[i].s, 3, &e) == NULL);
+        CHECK_STR(e ? e->message : NULL, bad[i].error);
+    }
+}
+
+static void test_run(void)
+{
+    g_autofree char *toy = g_build_filename(dir, "toy", NULL);
+
+    /* The dialog: what is wrong is said there. */
+    BtWindow *w = open_window(NULL);
+    gtk_widget_activate_action(GTK_WIDGET(w), "win.run", NULL);
+    spin(200);
+    GtkWindow *d = child_window(w);
+    CHECK(d && find_label(GTK_WIDGET(d), "Repository"));
+    gtk_widget_activate_default(GTK_WIDGET(d));
+    spin(500); /* the button is seen pressed for a moment */
+    CHECK(find_label(GTK_WIDGET(d), "Enter a program.") != NULL);
+    shoot(GTK_WIDGET(d), "run");
+    gtk_window_close(d);
+    spin(50);
+
+    /* Same events as from a file. */
+    start(w, (RunSpec){(char *)"./toy", NULL, toy, FALSE});
+    CHECK_STR(bt_window_get_state(w), "toy: starting");
+    WAIT(w, finished);
+    CHECK_STR(bt_window_get_state(w), "toy: exited with status 0");
+    CHECK_STR(bt_window_get_banner(w), "");
+    CHECK_STR(events_view_selected(bt_window_get_events(w))->target, "toy.conf");
+    CHECK(g_list_model_get_n_items(G_LIST_MODEL(commits_view_selection(bt_window_get_commits(w)))) == 5);
+
+    /* Events come while the program runs, and Stop kills it. */
+    start(w, (RunSpec){(char *)"sh", (char *)"-c 'cat toy.conf; exec sleep 1000'", toy, TRUE});
+    wait_text(w, "sh: running");
+    WAIT(w, has_cat);
+    CHECK(bt_window_is_running(w));
+    CHECK(shows(w, "Stop") && !shows(w, "Run"));
+    shoot(GTK_WIDGET(w), "running");
+    gone_pid = bt_window_get_session(w)->trace.ev[0]->pid;
+    CHECK(!gone(w));
+    gtk_widget_activate_action(GTK_WIDGET(w), "win.stop", NULL);
+    WAIT(w, finished);
+    WAIT(w, gone);
+    CHECK_STR(bt_window_get_state(w), "sh: stopped");
+    CHECK(strstr(bt_window_get_banner(w), "no debug information") != NULL);
+    CHECK(has_cat(w));
+    spin(50);
+    CHECK(shows(w, "Run") && !shows(w, "Stop"));
+
+    /* Errors. A run that does not start leaves the trace in place. */
+    Session *before = bt_window_get_session(w);
+    start(w, (RunSpec){(char *)"./toy", NULL, (char *)dir, FALSE});
+    WAIT(w, finished);
+    CHECK(strstr(bt_window_get_banner(w), "toy: ") && strstr(bt_window_get_banner(w), "is not in a git work tree"));
+    CHECK(bt_window_get_session(w) == before);
+    start(w, (RunSpec){(char *)"./missing", NULL, toy, FALSE});
+    WAIT(w, finished);
+    CHECK_STR(bt_window_get_banner(w),
+              "missing: cannot execute './missing': No such file or directory");
+    /* A program that fails is not an error of ours. */
+    start(w, (RunSpec){(char *)"cat", (char *)"/nonexistent", toy, FALSE});
+    WAIT(w, finished);
+    CHECK_STR(bt_window_get_state(w), "cat: exited with status 1");
+    CHECK(strstr(bt_window_get_banner(w), "no debug information") != NULL);
+
+    /* Opening a trace, then closing the window, end the program. */
+    for (int i = 0; i < 2; i++) {
+        start(w, (RunSpec){(char *)"sleep", (char *)"1000", toy, FALSE});
+        wait_text(w, "sleep: running");
+        WAIT(w, has_events);
+        gone_pid = bt_window_get_session(w)->trace.ev[0]->pid;
+        if (i == 0) {
+            g_autofree char *path = g_build_filename(dir, "toy.jsonl", NULL);
+            g_autoptr(GFile) f = g_file_new_for_path(path);
+            bt_window_open(w, f);
+            WAIT(w, loaded);
+            CHECK(!bt_window_is_running(w));
+        } else {
+            close_window(w);
+        }
+        WAIT(w, gone);
+    }
+}
+
 /* The lists of a session that grows keep their items and their order. */
 static void test_sync(void)
 {
@@ -522,6 +663,7 @@ static void test_shortcuts(void)
     WAIT(w, loaded);
     static const char *const want[][2] = {
         {"win.open", "<Control>o"},
+        {"win.run", "<Control>r"},
         {"win.find", "<Control>f"},
         {"window.close", "<Control>w"},
         {"win.shortcuts", "<Control>question"},
@@ -547,6 +689,8 @@ static void on_activate(void)
         {"source", test_source},
         {"commits", test_commits},
         {"sync", test_sync},
+        {"argv", test_argv},
+        {"run", test_run},
         {"errors", test_errors},
         {"shortcuts", test_shortcuts},
     };

@@ -90,4 +90,31 @@ bt run --json --no-blame -- true > "$TMP/stdout.jsonl" 2>/dev/null
 "$BT_JQ" "$TMP/stdout.jsonl" || fail "invalid JSON on stdout"
 assert_eq "$("$BT_JQ" "$TMP/stdout.jsonl" repo | head -1)" null "repo with --no-blame"
 assert_no_grep "$(printf '\033')" "$TMP/stdout.jsonl" "no colour codes in JSON"
+
+# --output-fd: the trace goes to an inherited descriptor, which the traced
+# program does not get. (Without blametrace, it does: the check is able to
+# fail.)
+ls -l /proc/self/fd 9> "$TMP/fd.jsonl" > "$TMP/fds"
+assert_grep ' 9 -> .*fd\.jsonl' "$TMP/fds" "descriptor 9 not inherited by a plain ls"
+bt run --json --no-blame --output-fd 9 -- ls -l /proc/self/fd 9> "$TMP/fd.jsonl" > "$TMP/fds"
+"$BT_JQ" "$TMP/fd.jsonl" || fail "invalid JSON on --output-fd"
+assert_eq "$("$BT_JQ" "$TMP/fd.jsonl" type | tail -1)" exit "last record on --output-fd"
+assert_grep ' 1 -> ' "$TMP/fds"
+assert_no_grep ' 9 -> |fd\.jsonl' "$TMP/fds" "the traced program inherits --output-fd"
+# Nor without seccomp, nor does a program it starts.
+bt run --json --no-blame --no-seccomp --output-fd 9 -- sh -c 'ls -l /proc/$$/fd; ls -l /proc/self/fd' \
+    9> "$TMP/fd.jsonl" > "$TMP/fds"
+assert_grep ' 1 -> ' "$TMP/fds"
+assert_no_grep 'fd\.jsonl' "$TMP/fds" "a child of the traced program inherits --output-fd"
+for args in "--output-fd 2" "--output-fd x" "--output-fd 9 -o $TMP/x"; do
+    rc=0
+    # shellcheck disable=SC2086
+    bt run --json --no-blame $args -- true 9> /dev/null 2> "$TMP/err" || rc=$?
+    assert_eq "$rc" 2 "exit status of $args"
+    assert_grep 'output-fd' "$TMP/err"
+done
+rc=0
+bt run --json --no-blame --output-fd 9 -- true 9>&- 2> "$TMP/err" || rc=$?
+assert_eq "$rc" 255 "exit status with a closed descriptor"
+assert_grep 'cannot write to descriptor 9' "$TMP/err"
 exit 0

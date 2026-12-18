@@ -78,11 +78,7 @@ GtkWindow *commit_window_show(GtkWindow *parent, const char *repo, const char *h
     adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(view), c->stack);
     adw_window_set_content(ADW_WINDOW(w), view);
 
-    GtkEventController *keys = gtk_shortcut_controller_new();
-    gtk_shortcut_controller_add_shortcut(
-        GTK_SHORTCUT_CONTROLLER(keys),
-        gtk_shortcut_new(gtk_keyval_trigger_new(GDK_KEY_Escape, 0), gtk_named_action_new("window.close")));
-    gtk_widget_add_controller(w, keys);
+    ui_close_on_escape(w);
 
     git_run(repo,
             (const char *const[]){"show", "--stat", "--format=medium", "--no-color", "--no-ext-diff",

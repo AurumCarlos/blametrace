@@ -1,17 +1,24 @@
 #include "window.h"
 
 #include "banner.h"
+#include "run_dialog.h"
+
+/* The commits are refreshed at most this often while a program runs. */
+#define COMMITS_DELAY_MS 200
 
 struct _BtWindow {
     AdwApplicationWindow parent_instance;
     GtkWidget *banner;
     GtkWidget *pages;          /* AdwViewStack */
-    GtkWidget *search_button;
+    GtkWidget *search_button, *run_button, *stop_button;
     GtkWidget *status, *state; /* both ends of the status bar */
     EventsView *events;
     CommitsView *commits;
     Session *session;          /* shown */
-    GCancellable *loading;     /* of the session being read */
+    GCancellable *loading;     /* of the file being read */
+    Runner *runner;            /* NULL if no program is running */
+    RunSpec last_run;          /* fills the dialog */
+    guint commits_timer;
     char *error;               /* shown in the banner, before warnings */
     char *dismissed;           /* banner text the user closed */
 };
@@ -50,7 +57,9 @@ static void show_error(BtWindow *w, const char *message)
 static char *describe_state(const Session *s)
 {
     if (s->loading)
-        return g_strdup_printf("%s: loading", s->name);
+        return g_strdup_printf("%s: %s", s->name, s->live ? "running" : "loading");
+    if (s->stopped)
+        return g_strdup_printf("%s: stopped", s->name);
     if (s->trace.has_exit)
         return g_strdup_printf("%s: exited with status %d", s->name, s->trace.exit_status);
     return g_strdup_printf("%s: interrupted", s->name);
@@ -60,15 +69,42 @@ static void update_status(gpointer data)
 {
     BtWindow *w = data;
     g_autofree char *left = events_view_status(w->events);
-    g_autofree char *right = w->session ? describe_state(w->session) : NULL;
+    g_autofree char *right = NULL;
+    /* blametrace looks at the repository before it starts the program. */
+    if (w->runner && runner_session(w->runner) != w->session)
+        right = g_strdup_printf("%s: starting", runner_session(w->runner)->name);
+    else if (w->session)
+        right = describe_state(w->session);
     ui_set_text(w->status, left);
     ui_set_text(w->state, right);
 }
 
 /* ---- traces ----------------------------------------------------------- */
 
+static void set_runner(BtWindow *w, Runner *r)
+{
+    runner_free(w->runner);
+    w->runner = r;
+    gtk_widget_set_visible(w->run_button, !r);
+    gtk_widget_set_visible(w->stop_button, r != NULL);
+    gtk_widget_action_set_enabled(GTK_WIDGET(w), "win.run", !r);
+    gtk_widget_action_set_enabled(GTK_WIDGET(w), "win.stop", r != NULL);
+}
+
+static void cancel_loading(BtWindow *w)
+{
+    if (w->loading)
+        g_cancellable_cancel(w->loading);
+    g_clear_object(&w->loading);
+}
+
+/* Replace the session being shown: what was feeding it ends. */
 static void install(BtWindow *w, Session *s)
 {
+    if (s->live)
+        cancel_loading(w);
+    else if (w->runner)
+        set_runner(w, NULL);
     session_ref(s);
     session_unref(w->session);
     w->session = s;
@@ -81,36 +117,68 @@ static void install(BtWindow *w, Session *s)
     commits_view_set_session(w->commits, s);
 }
 
-static void on_loaded(Session *s, gboolean done, const GError *error, gpointer data)
+static gboolean on_commits_timer(gpointer data)
 {
     BtWindow *w = data;
+    w->commits_timer = 0;
+    commits_view_update(w->commits, FALSE);
+    return G_SOURCE_REMOVE;
+}
+
+static void session_changed(BtWindow *w, Session *s, gboolean done, const char *error)
+{
     const bt_trace *t = &s->trace;
     /* The current trace stays until the new one proves to be a trace. */
     if (w->session != s && (t->meta || t->n))
         install(w, s);
     if (w->session == s) {
         events_view_update(w->events, done);
-        commits_view_update(w->commits, done);
+        if (done) {
+            g_clear_handle_id(&w->commits_timer, g_source_remove);
+            commits_view_update(w->commits, TRUE);
+        } else if (!w->commits_timer) {
+            w->commits_timer = g_timeout_add(COMMITS_DELAY_MS, on_commits_timer, w);
+        }
     }
-    if (done) {
-        g_autofree char *message = NULL;
-        if (error)
-            message = g_strdup_printf("Cannot read %s: %s", s->name, error->message);
-        else if (t->error)
-            message = g_strdup_printf("%s, %s", s->name, t->error);
-        if (message)
-            show_error(w, message);
-        g_clear_object(&w->loading);
-    }
+    if (error)
+        show_error(w, error);
     update_banner(w);
     update_status(w);
 }
 
-static void cancel_loading(BtWindow *w)
+static void on_loaded(Session *s, gboolean done, const GError *error, gpointer data)
 {
-    if (w->loading)
-        g_cancellable_cancel(w->loading);
-    g_clear_object(&w->loading);
+    BtWindow *w = data;
+    g_autofree char *message = NULL;
+    if (error)
+        message = g_strdup_printf("Cannot read %s: %s", s->name, error->message);
+    else if (done && s->trace.error)
+        message = g_strdup_printf("%s, %s", s->name, s->trace.error);
+    if (done)
+        g_clear_object(&w->loading);
+    session_changed(w, s, done, message);
+}
+
+static void on_run_changed(Runner *r, gboolean done, const char *error, gpointer data)
+{
+    BtWindow *w = data;
+    g_autofree char *message = error ? g_strdup_printf("%s: %s", runner_session(r)->name, error) : NULL;
+    session_changed(w, runner_session(r), done, message);
+    if (done) {
+        set_runner(w, NULL);
+        update_status(w);
+    }
+}
+
+gboolean bt_window_run(BtWindow *w, const RunSpec *s, GError **error)
+{
+    Runner *r = runner_start(s, on_run_changed, w, error);
+    if (!r)
+        return FALSE;
+    run_spec_copy(&w->last_run, s);
+    set_runner(w, r);
+    update_status(w);
+    return TRUE;
 }
 
 void bt_window_open(BtWindow *w, GFile *file)
@@ -146,6 +214,28 @@ static void action_open(GtkWidget *widget, const char *name, GVariant *arg)
     (void)arg;
     g_autoptr(GtkFileDialog) d = ui_trace_dialog("Open Trace");
     gtk_file_dialog_open(d, GTK_WINDOW(widget), NULL, on_file_chosen, g_object_ref(widget));
+}
+
+static gboolean on_run_dialog(const RunSpec *s, GError **error, gpointer data)
+{
+    return bt_window_run(data, s, error);
+}
+
+static void action_run(GtkWidget *widget, const char *name, GVariant *arg)
+{
+    (void)name;
+    (void)arg;
+    BtWindow *w = BT_WINDOW(widget);
+    run_dialog_show(GTK_WINDOW(w), &w->last_run, on_run_dialog, w);
+}
+
+static void action_stop(GtkWidget *widget, const char *name, GVariant *arg)
+{
+    (void)name;
+    (void)arg;
+    BtWindow *w = BT_WINDOW(widget);
+    if (w->runner)
+        runner_stop(w->runner);
 }
 
 static void action_find(GtkWidget *widget, const char *name, GVariant *arg)
@@ -196,6 +286,14 @@ static GtkWidget *build_header(BtWindow *w)
     gtk_actionable_set_action_name(GTK_ACTIONABLE(open), "win.open");
     gtk_widget_set_tooltip_text(open, "Open Trace");
     adw_header_bar_pack_start(ADW_HEADER_BAR(bar), open);
+    w->run_button = gtk_button_new_with_label("Run");
+    gtk_actionable_set_action_name(GTK_ACTIONABLE(w->run_button), "win.run");
+    gtk_widget_set_tooltip_text(w->run_button, "Run Program");
+    adw_header_bar_pack_start(ADW_HEADER_BAR(bar), w->run_button);
+    w->stop_button = gtk_button_new_with_label("Stop");
+    gtk_actionable_set_action_name(GTK_ACTIONABLE(w->stop_button), "win.stop");
+    gtk_widget_set_tooltip_text(w->stop_button, "Stop Program");
+    adw_header_bar_pack_start(ADW_HEADER_BAR(bar), w->stop_button);
 
     g_autoptr(GMenu) menu = g_menu_new();
     g_menu_append(menu, "_Keyboard Shortcuts", "win.shortcuts");
@@ -296,6 +394,8 @@ static void bt_window_init(BtWindow *w)
     adw_application_window_add_breakpoint(ADW_APPLICATION_WINDOW(w), narrow);
 
     g_signal_connect_swapped(w->pages, "notify::visible-child", G_CALLBACK(on_page), w);
+    w->last_run.repo = g_get_current_dir();
+    set_runner(w, NULL);
     update_status(w);
 }
 
@@ -303,6 +403,9 @@ static void bt_window_dispose(GObject *o)
 {
     BtWindow *w = BT_WINDOW(o);
     cancel_loading(w);
+    g_clear_handle_id(&w->commits_timer, g_source_remove);
+    g_clear_pointer(&w->runner, runner_free);
+    run_spec_clear(&w->last_run);
     g_clear_pointer(&w->session, session_unref);
     g_clear_pointer(&w->error, g_free);
     g_clear_pointer(&w->dismissed, g_free);
@@ -327,6 +430,8 @@ static void bt_window_class_init(BtWindowClass *klass)
     G_OBJECT_CLASS(klass)->dispose = bt_window_dispose;
     GtkWidgetClass *wc = GTK_WIDGET_CLASS(klass);
     gtk_widget_class_install_action(wc, "win.open", NULL, action_open);
+    gtk_widget_class_install_action(wc, "win.run", NULL, action_run);
+    gtk_widget_class_install_action(wc, "win.stop", NULL, action_stop);
     gtk_widget_class_install_action(wc, "win.find", NULL, action_find);
     gtk_widget_class_install_action(wc, "win.page", "s", action_page);
     gtk_widget_class_install_action(wc, "win.shortcuts", NULL, action_shortcuts);
@@ -376,4 +481,9 @@ CommitsView *bt_window_get_commits(BtWindow *w)
 const char *bt_window_get_page(BtWindow *w)
 {
     return adw_view_stack_get_visible_child_name(ADW_VIEW_STACK(w->pages));
+}
+
+gboolean bt_window_is_running(BtWindow *w)
+{
+    return w->runner != NULL;
 }

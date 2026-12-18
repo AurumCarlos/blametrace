@@ -344,6 +344,17 @@ function) and `blame` (`commit`, `uncommitted`, `boundary`, `author`,
 `author_mail`, `author_time`, `author_tz`, `date`, `summary`, `orig_file`,
 `orig_line`). A missing value is `null`, and the key is always present.
 
+### Trace on a descriptor (`--output-fd N`)
+
+The GUI starts `blametrace` and reads its trace through a pipe. Standard
+output cannot carry it, since the traced program writes there too, and
+`-o /dev/fd/N` would leave the descriptor open in the traced program, which
+could then write into its own trace or keep the pipe open after the end.
+`--output-fd` makes the descriptor close-on-exec before anything is started:
+neither git nor the traced program gets it. `t_json.sh` checks this by
+listing `/proc/self/fd` from the traced program. Descriptors 0 to 2 are
+refused: they belong to the program.
+
 ### Paths that are not UTF-8
 
 A Linux path is a sequence of bytes, while a JSON string must be UTF-8.

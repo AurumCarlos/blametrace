@@ -116,12 +116,30 @@ GtkWidget *ui_status_page(const char *title, const char *description, GtkWidget 
     return p;
 }
 
+void ui_close_on_escape(GtkWidget *window)
+{
+    GtkEventController *keys = gtk_shortcut_controller_new();
+    gtk_shortcut_controller_add_shortcut(
+        GTK_SHORTCUT_CONTROLLER(keys),
+        gtk_shortcut_new(gtk_keyval_trigger_new(GDK_KEY_Escape, 0), gtk_named_action_new("window.close")));
+    gtk_widget_add_controller(window, keys);
+}
+
+static GtkWidget *action_button(const char *label, const char *action)
+{
+    GtkWidget *b = gtk_button_new_with_label(label);
+    gtk_actionable_set_action_name(GTK_ACTIONABLE(b), action);
+    return b;
+}
+
 GtkWidget *ui_no_trace_page(void)
 {
-    GtkWidget *open = gtk_button_new_with_label("Open Trace");
-    gtk_actionable_set_action_name(GTK_ACTIONABLE(open), "win.open");
-    gtk_widget_set_halign(open, GTK_ALIGN_CENTER);
-    return ui_status_page("No Trace Open", "Open a file written by blametrace run --json.", open);
+    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+    gtk_widget_set_halign(row, GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(row), action_button("Open Trace", "win.open"));
+    gtk_box_append(GTK_BOX(row), action_button("Run Program", "win.run"));
+    return ui_status_page("No Trace Open", "Open a file written by blametrace run --json, or run a program.",
+                          row);
 }
 
 GtkFileDialog *ui_trace_dialog(const char *title)

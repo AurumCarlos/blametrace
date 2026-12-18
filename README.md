@@ -128,6 +128,7 @@ errors 255.
 | `--no-seccomp` | stop the program at every system call instead of filtering with seccomp-BPF (slower, without `no_new_privs`) |
 | `--json` | JSON Lines output |
 | `-o FILE` | write the trace to a file |
+| `--output-fd N` | write the trace to the descriptor `N`, already open (3 or more); the traced program does not inherit it |
 | `--color auto\|always\|never` | colours (default: only to a terminal; `NO_COLOR` is honoured) |
 | `--debuginfod` | let elfutils download symbols (off by default) |
 
