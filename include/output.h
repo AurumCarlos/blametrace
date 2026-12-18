@@ -15,6 +15,9 @@ typedef struct bt_output bt_output;
 
 /* path NULL means stdout. Returns NULL (after a warning) on failure. */
 bt_output *bt_output_open(const char *path, bt_format fmt, bt_color_mode color);
+/* Same, to an inherited descriptor, which the output now owns: it is made
+ * close-on-exec, so that neither git nor the traced program gets it. */
+bt_output *bt_output_open_fd(int fd, bt_format fmt, bt_color_mode color);
 /* Text format: print the whole symbolized stack under each event. */
 void bt_output_set_stack(bt_output *out, bool show_stack);
 /* Enable the attribution part of each line; root is the canonical

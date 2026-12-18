@@ -33,6 +33,9 @@ GtkColumnViewColumn *ui_add_column(GtkColumnView *view, const UiColumn *col);
 /* "No Trace Open" and the like. */
 GtkWidget *ui_status_page(const char *title, const char *description, GtkWidget *child);
 
+/* Escape closes the window, as its close button does. */
+void ui_close_on_escape(GtkWidget *window);
+
 /* The same for every page without a trace. */
 GtkWidget *ui_no_trace_page(void);
 

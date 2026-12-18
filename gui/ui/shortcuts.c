@@ -11,6 +11,8 @@ typedef struct {
 
 static const Shortcut shortcuts[] = {
     {"Trace", "Open trace", "win.open", "<Ctrl>O"},
+    {NULL, "Run program", "win.run", "<Ctrl>R"},
+    {NULL, "Stop program", "win.stop", "<Ctrl>period"},
     {NULL, "Search and filter", "win.find", "<Ctrl>F"},
     {"View", "Events", "win.page::events", "<Alt>1"},
     {NULL, "Commits", "win.page::commits", "<Alt>2"},

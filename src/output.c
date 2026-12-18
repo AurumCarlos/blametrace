@@ -1,5 +1,6 @@
 #include "output.h"
 
+#include <fcntl.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -77,28 +78,40 @@ int bt_color_mode_parse(const char *s, bt_color_mode *out)
     return 0;
 }
 
-bt_output *bt_output_open(const char *path, bt_format fmt, bt_color_mode color)
+/* f NULL means stdout, else it is closed with the output. */
+static bt_output *output_new(FILE *f, bt_format fmt, bt_color_mode color)
 {
     bt_output *o = xcalloc(1, sizeof *o);
     o->fmt = fmt;
-    if (path) {
-        o->f = fopen(path, "we");
-        if (!o->f) {
-            bt_warn_errno("cannot open '%s'", path);
-            free(o);
-            return NULL;
-        }
-        o->owned = true;
-    } else {
-        o->f = stdout;
-    }
+    o->f = f ? f : stdout;
+    o->owned = f != NULL;
     if (fmt == BT_FMT_JSON || color == BT_COLOR_NEVER)
         o->color = false;
     else if (color == BT_COLOR_ALWAYS)
         o->color = true;
     else
-        o->color = !path && isatty(STDOUT_FILENO) && !getenv("NO_COLOR");
+        o->color = !f && isatty(STDOUT_FILENO) && !getenv("NO_COLOR");
     return o;
+}
+
+bt_output *bt_output_open(const char *path, bt_format fmt, bt_color_mode color)
+{
+    FILE *f = NULL;
+    if (path && !(f = fopen(path, "we"))) {
+        bt_warn_errno("cannot open '%s'", path);
+        return NULL;
+    }
+    return output_new(f, fmt, color);
+}
+
+bt_output *bt_output_open_fd(int fd, bt_format fmt, bt_color_mode color)
+{
+    FILE *f = NULL;
+    if (fcntl(fd, F_SETFD, FD_CLOEXEC) < 0 || !(f = fdopen(fd, "w"))) {
+        bt_warn_errno("cannot write to descriptor %d", fd);
+        return NULL;
+    }
+    return output_new(f, fmt, color);
 }
 
 static void paint(const bt_output *o, strbuf *sb, const char *color, const char *text)

@@ -1,6 +1,7 @@
 #include "cli.h"
 
 #include <getopt.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,6 +28,7 @@ void bt_usage(void)
             "      --no-blame        raw trace: no attribution, no git\n"
             "      --json            JSON Lines output: one object per event\n"
             "  -o, --output FILE     write the trace to FILE instead of stdout\n"
+            "      --output-fd N     write the trace to the open descriptor N (3 or more)\n"
             "      --color WHEN      auto (default), always or never\n"
             "      --depth N         maximum stack depth (default %d)\n"
             "      --stack           print the whole symbolized stack of each event\n"
@@ -92,13 +94,14 @@ static void on_process_exit(pid_t pid, void *p)
 int bt_cmd_run(int argc, char **argv)
 {
     enum { OPT_COLOR = 256, OPT_EXTRA, OPT_DEPTH, OPT_STACK, OPT_DEBUGINFOD, OPT_REPO, OPT_REV, OPT_NO_BLAME,
-           OPT_JSON, OPT_NO_SECCOMP };
+           OPT_JSON, OPT_NO_SECCOMP, OPT_OUTPUT_FD };
     static const struct option longopts[] = {
         {"json", no_argument, NULL, OPT_JSON},
         {"no-blame", no_argument, NULL, OPT_NO_BLAME},
         {"repo", required_argument, NULL, OPT_REPO},
         {"rev", required_argument, NULL, OPT_REV},
         {"output", required_argument, NULL, 'o'},
+        {"output-fd", required_argument, NULL, OPT_OUTPUT_FD},
         {"color", required_argument, NULL, OPT_COLOR},
         {"depth", required_argument, NULL, OPT_DEPTH},
         {"stack", no_argument, NULL, OPT_STACK},
@@ -111,7 +114,7 @@ int bt_cmd_run(int argc, char **argv)
     const char *outpath = NULL;
     const char *repo = NULL, *rev = NULL;
     bt_color_mode color = BT_COLOR_AUTO;
-    long depth = BT_DEFAULT_DEPTH;
+    long depth = BT_DEFAULT_DEPTH, outfd = -1;
     bool show_stack = false, debuginfod = false, no_blame = false;
     bt_format fmt = BT_FMT_TEXT;
     bt_tracer_opts topts;
@@ -125,6 +128,12 @@ int bt_cmd_run(int argc, char **argv)
         switch (c) {
         case 'o':
             outpath = optarg;
+            break;
+        case OPT_OUTPUT_FD:
+            if (bt_parse_long(optarg, 3, INT_MAX, &outfd) < 0) {
+                bt_warn("invalid --output-fd value '%s' (3 or more)", optarg);
+                return BT_EXIT_USAGE;
+            }
             break;
         case OPT_REPO:
             repo = optarg;
@@ -184,6 +193,10 @@ int bt_cmd_run(int argc, char **argv)
         bt_warn("--no-blame cannot be combined with --repo or --rev");
         return BT_EXIT_USAGE;
     }
+    if (outpath && outfd >= 0) {
+        bt_warn("--output cannot be combined with --output-fd");
+        return BT_EXIT_USAGE;
+    }
     if (!no_blame) {
         char *err = NULL;
         ctx.blamer = bt_blamer_open(repo ? repo : ".", rev, &err);
@@ -202,7 +215,7 @@ int bt_cmd_run(int argc, char **argv)
         }
     }
 
-    ctx.out = bt_output_open(outpath, fmt, color);
+    ctx.out = outfd >= 0 ? bt_output_open_fd((int)outfd, fmt, color) : bt_output_open(outpath, fmt, color);
     if (!ctx.out) {
         bt_blamer_free(ctx.blamer);
         return BT_EXIT_INTERNAL;

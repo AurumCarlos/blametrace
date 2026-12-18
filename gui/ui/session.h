@@ -14,6 +14,7 @@ typedef struct {
     bt_commits *commits;
     bt_values syscalls, authors;
     char *name;       /* file name or program */
+    gboolean live;    /* of a program being run, not of a file */
     gboolean loading; /* more events may come */
     gboolean stopped; /* by the user */
 } Session;
