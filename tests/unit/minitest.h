@@ -46,5 +46,7 @@ void suite_blame(void);
 void suite_json(void);
 void suite_normalize(void);
 void suite_seccomp(void);
+void suite_trace(void);
+void suite_gui_core(void);
 
 #endif

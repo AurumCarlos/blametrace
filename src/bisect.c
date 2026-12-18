@@ -17,7 +17,7 @@
 
 #include "cli.h"
 #include "common.h"
-#include "diff.h"
+#include "behaviour.h"
 #include "json.h"
 #include "normalize.h"
 #include "proc.h"

@@ -15,6 +15,8 @@ int main(void)
         {"json", suite_json},
         {"normalize", suite_normalize},
         {"seccomp", suite_seccomp},
+        {"trace", suite_trace},
+        {"gui-core", suite_gui_core},
     };
     for (size_t i = 0; i < sizeof suites / sizeof suites[0]; i++) {
         int before = mt_failures;

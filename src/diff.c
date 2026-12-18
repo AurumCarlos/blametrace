@@ -7,57 +7,25 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "behaviour.h"
 #include "common.h"
 #include "output.h"
-#include "strmap.h"
 
+/* A loaded trace: its behaviours, and the event records they refer to. */
 typedef struct {
-    char *key;
-    size_t count;
-    jv *ev;        /* first occurrence, kept for display */
-} entry;
-
-typedef struct {
-    entry *v;
-    size_t n, cap;
-    strmap *index; /* key -> entry index + 1 */
+    bt_behaviours set;
 } trace;
 
 static void trace_free(trace *t)
 {
-    for (size_t i = 0; i < t->n; i++) {
-        free(t->v[i].key);
-        jv_free(t->v[i].ev);
-    }
-    free(t->v);
-    strmap_free(t->index, NULL);
-}
-
-char *bt_diff_key(const jv *ev, const bt_normalizer *n, bool ignore_result)
-{
-    const char *sig = jv_str(jv_get(ev, "signature"));
-    if (!sig)
-        return NULL;
-    char *norm = bt_normalize(n, sig);
-    if (ignore_result)
-        return norm;
-    const char *outcome;
-    const char *err = jv_str(jv_get(ev, "errno"));
-    if (err)
-        outcome = err;
-    else if (jv_is_null(jv_get(ev, "ret")))
-        outcome = "?";
-    else
-        outcome = "ok";
-    char *key = xasprintf("%s = %s", norm, outcome);
-    free(norm);
-    return key;
+    for (size_t i = 0; i < t->set.n; i++)
+        jv_free(t->set.v[i].data);
+    bt_behaviours_clear(&t->set);
 }
 
 static int load(const char *path, const bt_normalizer *n, bool ignore_result, trace *t)
 {
-    memset(t, 0, sizeof *t);
-    t->index = strmap_new();
+    bt_behaviours_init(&t->set);
     FILE *f = fopen(path, "re");
     if (!f) {
         bt_warn_errno("cannot open '%s'", path);
@@ -89,27 +57,15 @@ static int load(const char *path, const bt_normalizer *n, bool ignore_result, tr
             jv_free(v);
             continue;
         }
-        char *key = bt_diff_key(v, n, ignore_result);
-        if (!key) {
-            bt_warn("%s:%ld: event without a signature", path, lineno);
+        /* Only the first occurrence of each behaviour is kept. */
+        int added = bt_behaviours_add(&t->set, v, n, ignore_result, v);
+        if (added != 1)
             jv_free(v);
+        if (added < 0) {
+            bt_warn("%s:%ld: event without a signature", path, lineno);
             rc = -1;
             break;
         }
-        uintptr_t idx = (uintptr_t)strmap_get(t->index, key);
-        if (idx) {
-            t->v[idx - 1].count++;
-            free(key);
-            jv_free(v);
-            continue;
-        }
-        if (t->n == t->cap) {
-            t->cap = t->cap ? t->cap * 2 : 64;
-            t->v = xrealloc(t->v, t->cap * sizeof *t->v);
-        }
-        t->v[t->n] = (entry){key, 1, v};
-        t->n++;
-        strmap_put(t->index, key, (void *)(uintptr_t)t->n);
     }
     if (rc == 0 && ferror(f)) {
         bt_warn("error reading '%s'", path);
@@ -124,7 +80,7 @@ static int load(const char *path, const bt_normalizer *n, bool ignore_result, tr
 #define C_RED "\033[31m"
 #define C_GREEN "\033[32m"
 
-static void print_text(FILE *out, bool color, bool added, const entry *e)
+static void print_text(FILE *out, bool color, bool added, const bt_behaviour *e)
 {
     strbuf sb = STRBUF_INIT;
     if (color)
@@ -165,7 +121,7 @@ static void print_text(FILE *out, bool color, bool added, const entry *e)
     sb_free(&sb);
 }
 
-static void print_json(FILE *out, bool added, const entry *e, bool ignore_result)
+static void print_json(FILE *out, bool added, const bt_behaviour *e, bool ignore_result)
 {
     strbuf sb = STRBUF_INIT;
     bt_jw w;
@@ -193,6 +149,19 @@ static void print_json(FILE *out, bool added, const entry *e, bool ignore_result
     sb_addc(&sb, '\n');
     fputs(sb_str(&sb), out);
     sb_free(&sb);
+}
+
+typedef struct {
+    bool json, color, ignore_result;
+} print_opts;
+
+static void print_change(bool added, const bt_behaviour *b, void *ctx)
+{
+    const print_opts *o = ctx;
+    if (o->json)
+        print_json(stdout, added, b, o->ignore_result);
+    else
+        print_text(stdout, o->color, added, b);
 }
 
 static void diff_usage(void)
@@ -299,33 +268,14 @@ int bt_cmd_diff(int argc, char **argv)
 
     bool use_color = !json && (color == BT_COLOR_ALWAYS ||
                                (color == BT_COLOR_AUTO && isatty(STDOUT_FILENO) && !getenv("NO_COLOR")));
-    size_t added = 0, removed = 0;
-    /* Additions in the order they first happen in B, then removals in
-     * the order of A: stable, readable output. */
-    for (size_t i = 0; i < b.n; i++) {
-        if (strmap_has(a.index, b.v[i].key))
-            continue;
-        added++;
-        if (json)
-            print_json(stdout, true, &b.v[i], ignore_result);
-        else
-            print_text(stdout, use_color, true, &b.v[i]);
-    }
-    for (size_t i = 0; i < a.n; i++) {
-        if (strmap_has(b.index, a.v[i].key))
-            continue;
-        removed++;
-        if (json)
-            print_json(stdout, false, &a.v[i], ignore_result);
-        else
-            print_text(stdout, use_color, false, &a.v[i]);
-    }
+    print_opts opts = {json, use_color, ignore_result};
+    bt_diff_counts counts = bt_behaviours_diff(&a.set, &b.set, print_change, &opts);
     if (fflush(stdout) != 0 || ferror(stdout)) {
         bt_warn_errno("error writing the diff");
         status = 2;
     } else {
-        fprintf(stderr, "%zu added, %zu removed\n", added, removed);
-        status = added || removed ? 1 : 0;
+        fprintf(stderr, "%zu added, %zu removed\n", counts.added, counts.removed);
+        status = counts.added || counts.removed ? 1 : 0;
     }
     trace_free(&a);
     trace_free(&b);
