@@ -38,7 +38,11 @@ G_DECLARE_FINAL_TYPE(BtItem, bt_item, BT, ITEM, GObject)
 BtItem *bt_item_new(Session *s, gpointer value);
 bt_rec *bt_item_rec(gpointer item);
 bt_commit_group *bt_item_group(gpointer item);
+/* With a count and a tag, whose meaning is that of the list. */
+BtItem *bt_item_new_tagged(Session *s, gpointer value, guint count, gboolean tag);
 guint bt_item_count(gpointer item);
+gboolean bt_item_tag(gpointer item);
+Session *bt_item_session(gpointer item);
 /* Makes the store list `values`, each with its count. They must be in the
  * same order as last time, with new ones possibly inserted: items that did
  * not change are kept, with what the views know of them. */

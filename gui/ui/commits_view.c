@@ -103,27 +103,6 @@ static GtkWidget *build_list(CommitsView *v)
 
 /* ---- behaviours of a commit ------------------------------------------- */
 
-static void bind_call(GtkWidget *l, gpointer item)
-{
-    ui_set_text(l, bt_item_rec(item)->call);
-    gtk_widget_set_tooltip_text(l, gtk_label_get_text(GTK_LABEL(l)));
-}
-
-static void bind_location(GtkWidget *l, gpointer item)
-{
-    const bt_rec *r = bt_item_rec(item);
-    g_autofree char *s = r->file ? g_strdup_printf("%s:%d", r->file, r->line) : NULL;
-    ui_set_text(l, s);
-}
-
-/* Not the value: it may differ between the events of one behaviour. */
-static void bind_outcome(GtkWidget *l, gpointer item)
-{
-    const bt_rec *r = bt_item_rec(item);
-    ui_set_text(l, r->outcome == BT_OUTCOME_OK ? "ok" : r->result);
-    ui_set_class(l, "error", r->outcome == BT_OUTCOME_ERROR);
-}
-
 static void bind_count(GtkWidget *l, gpointer item)
 {
     g_autofree char *s = g_strdup_printf("%u", bt_item_count(item));
@@ -131,9 +110,9 @@ static void bind_count(GtkWidget *l, gpointer item)
 }
 
 static const UiColumn columns[] = {
-    {"Behaviour", bind_call, NULL, 0, TRUE, PANGO_ELLIPSIZE_MIDDLE, -1, 20, TRUE},
-    {"Location", bind_location, NULL, 0, TRUE, PANGO_ELLIPSIZE_MIDDLE, 176, 0, FALSE},
-    {"Result", bind_outcome, NULL, 0, TRUE, PANGO_ELLIPSIZE_END, 104, 0, FALSE},
+    {"Behaviour", ui_bind_call, NULL, 0, TRUE, PANGO_ELLIPSIZE_MIDDLE, -1, 20, TRUE},
+    {"Location", ui_bind_location, NULL, 0, TRUE, PANGO_ELLIPSIZE_MIDDLE, 176, 0, FALSE},
+    {"Result", ui_bind_outcome, NULL, 0, TRUE, PANGO_ELLIPSIZE_END, 104, 0, FALSE},
     {"Events", bind_count, NULL, 1, TRUE, PANGO_ELLIPSIZE_NONE, 72, 0, FALSE},
 };
 

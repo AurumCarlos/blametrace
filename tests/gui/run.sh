@@ -26,6 +26,20 @@ rm toy
 build_toy "$TMP/dirty"
 TOY_PORT=$PORT bt run --json -o "$TMP/dirty.jsonl" -- ./toy > /dev/null 2>&1
 cd "$TMP/toy"
+# Before and after "add telemetry".
+make_toy_repo "$TMP/hist"
+cd "$TMP/hist"
+echo "x=1" > toy.conf
+for t in before:fixbuild after:telemetry; do
+    git checkout -q "${t#*:}"
+    rm -f toy
+    build_toy "$TMP/hist"
+    TOY_PORT=$PORT bt run --json -o "$TMP/${t%:*}.jsonl" -- ./toy > /dev/null
+done
+cd "$TMP/toy"
+# A warning, without depending on io_uring being allowed here.
+sed '$i {"type":"warning","time":"2026-01-01T00:00:00Z","pid":1,"tid":1,"kind":"io_uring","message":"x"}' \
+    "$TMP/toy.jsonl" > "$TMP/uring.jsonl"
 (cd / && bt run --json -o "$TMP/norepo.jsonl" -- /bin/true 2> /dev/null)
 echo "this is not JSON" > "$TMP/garbage.jsonl"
 head -c 4000 "$TMP/toy.jsonl" > "$TMP/cut.jsonl"

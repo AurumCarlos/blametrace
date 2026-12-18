@@ -5,6 +5,7 @@
 #include <adwaita.h>
 
 #include "commits_view.h"
+#include "diff_view.h"
 #include "events_view.h"
 #include "runner.h"
 #include "session.h"
@@ -22,6 +23,7 @@ void bt_window_show_page(BtWindow *w, const char *name);
 Session *bt_window_get_session(BtWindow *w);
 EventsView *bt_window_get_events(BtWindow *w);
 CommitsView *bt_window_get_commits(BtWindow *w);
+DiffView *bt_window_get_diff(BtWindow *w);
 const char *bt_window_get_page(BtWindow *w);
 gboolean bt_window_is_running(BtWindow *w);
 const char *bt_window_get_banner(BtWindow *w); /* "" when hidden */

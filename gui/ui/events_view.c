@@ -344,7 +344,7 @@ EventsView *events_view_new(void (*status_changed)(gpointer), gpointer data)
     gtk_paned_set_end_child(GTK_PANED(v->paned), detail_pane_widget(v->detail));
     gtk_paned_set_shrink_start_child(GTK_PANED(v->paned), FALSE);
     gtk_paned_set_shrink_end_child(GTK_PANED(v->paned), FALSE);
-    gtk_paned_set_position(GTK_PANED(v->paned), 800);
+    gtk_paned_set_position(GTK_PANED(v->paned), UI_LIST_WIDTH);
 
     v->stack = gtk_stack_new();
     gtk_stack_add_named(GTK_STACK(v->stack), ui_no_trace_page(), "empty");

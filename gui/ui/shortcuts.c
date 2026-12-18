@@ -16,6 +16,7 @@ static const Shortcut shortcuts[] = {
     {NULL, "Search and filter", "win.find", "<Ctrl>F"},
     {"View", "Events", "win.page::events", "<Alt>1"},
     {NULL, "Commits", "win.page::commits", "<Alt>2"},
+    {NULL, "Diff", "win.page::diff", "<Alt>3"},
     {"Window", "Keyboard shortcuts", "win.shortcuts", "<Ctrl>question"},
     {NULL, "Close window", "window.close", "<Ctrl>W"},
 };

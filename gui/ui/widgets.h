@@ -30,6 +30,14 @@ typedef struct {
 
 GtkColumnViewColumn *ui_add_column(GtkColumnView *view, const UiColumn *col);
 
+/* Cells about a behaviour, for the first of its events. */
+void ui_bind_call(GtkWidget *label, gpointer item);
+void ui_bind_location(GtkWidget *label, gpointer item);
+void ui_bind_outcome(GtkWidget *label, gpointer item);
+
+/* Initial width of a list that has the detail of an event next to it. */
+#define UI_LIST_WIDTH 860
+
 /* "No Trace Open" and the like. */
 GtkWidget *ui_status_page(const char *title, const char *description, GtkWidget *child);
 

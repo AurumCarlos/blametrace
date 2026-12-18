@@ -14,6 +14,7 @@ struct _BtWindow {
     GtkWidget *status, *state; /* both ends of the status bar */
     EventsView *events;
     CommitsView *commits;
+    DiffView *diff;
     Session *session;          /* shown */
     GCancellable *loading;     /* of the file being read */
     Runner *runner;            /* NULL if no program is running */
@@ -27,9 +28,18 @@ G_DEFINE_FINAL_TYPE(BtWindow, bt_window, ADW_TYPE_APPLICATION_WINDOW)
 
 /* ---- banner and status bar -------------------------------------------- */
 
+static gboolean on_diff_page(BtWindow *w)
+{
+    return g_strcmp0(adw_view_stack_get_visible_child_name(ADW_VIEW_STACK(w->pages)), "diff") == 0;
+}
+
 static void update_banner(BtWindow *w)
 {
-    g_autofree char *warning = w->session ? bt_banner_text(&w->session->trace) : NULL;
+    g_autofree char *warning = NULL;
+    if (on_diff_page(w))
+        warning = diff_view_warnings(w->diff);
+    else if (w->session)
+        warning = bt_banner_text(&w->session->trace);
     const char *text = w->error ? w->error : warning;
     g_autofree char *valid = text ? g_utf8_make_valid(text, -1) : NULL;
     gboolean show = valid && g_strcmp0(valid, w->dismissed) != 0;
@@ -68,7 +78,7 @@ static char *describe_state(const Session *s)
 static void update_status(gpointer data)
 {
     BtWindow *w = data;
-    g_autofree char *left = events_view_status(w->events);
+    g_autofree char *left = on_diff_page(w) ? diff_view_status(w->diff) : events_view_status(w->events);
     g_autofree char *right = NULL;
     /* blametrace looks at the repository before it starts the program. */
     if (w->runner && runner_session(w->runner) != w->session)
@@ -136,6 +146,7 @@ static void session_changed(BtWindow *w, Session *s, gboolean done, const char *
         if (done) {
             g_clear_handle_id(&w->commits_timer, g_source_remove);
             commits_view_update(w->commits, TRUE);
+            diff_view_set_current(w->diff, s);
         } else if (!w->commits_timer) {
             w->commits_timer = g_timeout_add(COMMITS_DELAY_MS, on_commits_timer, w);
         }
@@ -275,8 +286,9 @@ static void action_about(GtkWidget *widget, const char *name, GVariant *arg)
 
 static void on_page(BtWindow *w)
 {
-    const char *page = adw_view_stack_get_visible_child_name(ADW_VIEW_STACK(w->pages));
-    gtk_widget_set_sensitive(w->search_button, g_strcmp0(page, "events") == 0);
+    gtk_widget_set_sensitive(w->search_button, g_strcmp0(bt_window_get_page(w), "events") == 0);
+    update_banner(w);
+    update_status(w);
 }
 
 static GtkWidget *build_header(BtWindow *w)
@@ -356,6 +368,17 @@ static void on_behaviour(const bt_rec *r, gpointer data)
     events_view_select(w->events, r);
 }
 
+static void on_diff_changed(const char *error, gpointer data)
+{
+    BtWindow *w = data;
+    if (!w->diff)
+        return; /* being built */
+    if (error)
+        show_error(w, error);
+    update_banner(w);
+    update_status(w);
+}
+
 static void bt_window_init(BtWindow *w)
 {
     gtk_window_set_default_size(GTK_WINDOW(w), 1360, 820);
@@ -371,6 +394,9 @@ static void bt_window_init(BtWindow *w)
     w->commits = commits_view_new(on_behaviour, w);
     adw_view_stack_add_titled_with_icon(ADW_VIEW_STACK(w->pages), commits_view_widget(w->commits), "commits",
                                         "Commits", "document-open-recent-symbolic");
+    w->diff = diff_view_new(on_diff_changed, w);
+    adw_view_stack_add_titled_with_icon(ADW_VIEW_STACK(w->pages), diff_view_widget(w->diff), "diff", "Diff",
+                                        "view-dual-symbolic");
 
     w->banner = adw_banner_new("");
     adw_banner_set_use_markup(ADW_BANNER(w->banner), FALSE);
@@ -391,6 +417,7 @@ static void bt_window_init(BtWindow *w)
     AdwBreakpoint *narrow = adw_breakpoint_new(adw_breakpoint_condition_parse("max-width: 1080px"));
     set_paned(narrow, events_view_paned(w->events), GTK_ORIENTATION_VERTICAL, 300);
     set_paned(narrow, commits_view_paned(w->commits), GTK_ORIENTATION_VERTICAL, 240);
+    set_paned(narrow, diff_view_paned(w->diff), GTK_ORIENTATION_VERTICAL, 240);
     adw_application_window_add_breakpoint(ADW_APPLICATION_WINDOW(w), narrow);
 
     g_signal_connect_swapped(w->pages, "notify::visible-child", G_CALLBACK(on_page), w);
@@ -486,4 +513,9 @@ const char *bt_window_get_page(BtWindow *w)
 gboolean bt_window_is_running(BtWindow *w)
 {
     return w->runner != NULL;
+}
+
+DiffView *bt_window_get_diff(BtWindow *w)
+{
+    return w->diff;
 }

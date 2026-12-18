@@ -605,6 +605,107 @@ static void test_run(void)
     }
 }
 
+static GFile *test_file(const char *name)
+{
+    g_autofree char *path = g_build_filename(dir, name, NULL);
+    return g_file_new_for_path(path);
+}
+
+static const char *wanted_status;
+
+static gboolean status_reached(BtWindow *w)
+{
+    return g_str_equal(bt_window_get_status(w), wanted_status);
+}
+
+static void wait_status(BtWindow *w, const char *status)
+{
+    wanted_status = status;
+    wait_for(w, status_reached, status);
+}
+
+static void test_diff(void)
+{
+    BtWindow *w = open_window(NULL);
+    DiffView *v = bt_window_get_diff(w);
+    gtk_widget_activate_action(GTK_WIDGET(w), "win.page", "s", "diff");
+    spin(50);
+    CHECK(shows(w, "No Traces to Compare"));
+    g_autoptr(GFile) before = test_file("before.jsonl");
+    g_autoptr(GFile) after = test_file("after.jsonl");
+    g_autoptr(GFile) garbage = test_file("garbage.jsonl");
+    diff_view_open(v, BT_DIFF_BEFORE, before);
+    diff_view_open(v, BT_DIFF_AFTER, after);
+    wait_status(w, "1 added, 0 removed");
+    GtkSingleSelection *sel = diff_view_selection(v);
+    gpointer item = gtk_single_selection_get_selected_item(sel);
+    CHECK(item && bt_item_tag(item) && g_str_equal(bt_item_rec(item)->syscall, "connect"));
+    wait_text(w, "sa.sin_family = AF_INET;");
+    CHECK(shows(w, "Added") && shows(w, "Carol") && shows(w, "add telemetry"));
+    GtkWidget *l = find_label(GTK_WIDGET(w), "Added");
+    CHECK(l && gtk_widget_has_css_class(l, "success"));
+    shoot(GTK_WIDGET(w), "diff");
+
+    /* The other way round: a removal, which blame does not explain. */
+    diff_view_open(v, BT_DIFF_AFTER, before);
+    wait_status(w, "0 added, 0 removed");
+    spin(50);
+    CHECK(shows(w, "No Differences"));
+    diff_view_open(v, BT_DIFF_BEFORE, after);
+    wait_status(w, "0 added, 1 removed");
+    spin(50);
+    l = find_label(GTK_WIDGET(w), "Removed");
+    CHECK(l && gtk_widget_has_css_class(l, "error"));
+    CHECK(!find_label(gtk_paned_get_start_child(diff_view_paned(v)), "Carol"));
+
+    /* Not a trace: an error, and the comparison stays. */
+    diff_view_open(v, BT_DIFF_BEFORE, garbage);
+    WAIT(w, banner_shown);
+    CHECK(strstr(bt_window_get_banner(w), "garbage.jsonl, line 1") != NULL);
+    CHECK_STR(bt_window_get_status(w), "0 added, 1 removed");
+    close_window(w);
+
+    /* "After" is the current trace until another is chosen. */
+    w = open_window("after.jsonl");
+    WAIT(w, loaded);
+    v = bt_window_get_diff(w);
+    diff_view_open(v, BT_DIFF_BEFORE, before);
+    bt_window_show_page(w, "diff");
+    wait_status(w, "1 added, 0 removed");
+    bt_window_open(w, before);
+    wait_status(w, "0 added, 0 removed");
+    /* Closing while comparing must not crash. */
+    diff_view_open(v, BT_DIFF_BEFORE, after);
+    while (g_str_equal(bt_window_get_status(w), "0 added, 0 removed"))
+        g_main_context_iteration(NULL, TRUE);
+    close_window(w);
+    spin(100);
+}
+
+static void test_banner(void)
+{
+    BtWindow *w = open_window("uring.jsonl");
+    WAIT(w, loaded);
+    CHECK_STR(bt_window_get_banner(w), "1 process uses io_uring: its I/O is not visible.");
+    spin(300);
+    shoot(GTK_WIDGET(w), "banner");
+    /* The warnings of the Diff page are those of its traces. */
+    g_autoptr(GFile) dirty = test_file("dirty.jsonl");
+    diff_view_open(bt_window_get_diff(w), BT_DIFF_BEFORE, dirty);
+    bt_window_show_page(w, "diff");
+    wait_text(w, "uring.jsonl: 1 process uses io_uring");
+    wait_text(w, "dirty.jsonl: The work tree differed from ");
+    bt_window_show_page(w, "events");
+    CHECK_STR(bt_window_get_banner(w), "1 process uses io_uring: its I/O is not visible.");
+    /* Dismissed until there is something else to say. */
+    g_signal_emit_by_name(find_type(GTK_WIDGET(w), ADW_TYPE_BANNER), "button-clicked");
+    CHECK_STR(bt_window_get_banner(w), "");
+    bt_window_open(w, dirty);
+    WAIT(w, banner_shown);
+    CHECK(g_str_has_prefix(bt_window_get_banner(w), "The work tree differed from "));
+    close_window(w);
+}
+
 /* The lists of a session that grows keep their items and their order. */
 static void test_sync(void)
 {
@@ -688,6 +789,8 @@ static void on_activate(void)
         {"events", test_events},
         {"source", test_source},
         {"commits", test_commits},
+        {"diff", test_diff},
+        {"banner", test_banner},
         {"sync", test_sync},
         {"argv", test_argv},
         {"run", test_run},
