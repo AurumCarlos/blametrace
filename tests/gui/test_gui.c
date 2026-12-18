@@ -435,6 +435,24 @@ static void test_commits(void)
     gtk_window_set_default_size(GTK_WINDOW(w), 800, 820);
     spin(300);
     shoot(GTK_WIDGET(w), "commits-narrow");
+    CHECK_STR(bt_window_get_status(w), "4 commits, 4 behaviours");
+    /* Tab goes from the commits to what is next to them. */
+    gtk_widget_activate_action(GTK_WIDGET(w), "win.page", "s", "commits");
+    GtkWidget *right = gtk_paned_get_end_child(commits_view_paned(bt_window_get_commits(w)));
+    CHECK(!gtk_widget_is_ancestor(gtk_root_get_focus(GTK_ROOT(w)), right));
+    gtk_widget_child_focus(GTK_WIDGET(w), GTK_DIR_TAB_FORWARD);
+    CHECK(gtk_widget_is_ancestor(gtk_root_get_focus(GTK_ROOT(w)), right));
+    /* As small as it gets: a child that does not fit is a warning, and
+     * thus a failure. */
+    gtk_window_set_default_size(GTK_WINDOW(w), 1, 1);
+    spin(300);
+    static const char *const pages[] = {"diff", "events", "commits"};
+    for (size_t i = 0; i < G_N_ELEMENTS(pages); i++) {
+        gtk_widget_activate_action(GTK_WIDGET(w), "win.page", "s", pages[i]);
+        spin(100);
+        CHECK(gtk_root_get_focus(GTK_ROOT(w)) != NULL);
+    }
+    shoot(GTK_WIDGET(w), "smallest");
 
     /* Activating a behaviour goes to its event, whatever the filter. */
     events_view_set_filter(bt_window_get_events(w), "toy.", NULL, BT_SHOW_ANY, NULL);

@@ -16,6 +16,7 @@ struct DiffView {
     gboolean after_chosen; /* "after" no longer follows the current trace */
     GtkWidget *stack;      /* "none", "same", "list" */
     GtkWidget *paned;
+    GtkWidget *table;
     GListStore *store;
     GtkSingleSelection *selection;
     DetailPane *detail;
@@ -317,15 +318,16 @@ static GtkWidget *build_table(DiffView *v)
     v->store = g_list_store_new(BT_TYPE_ITEM);
     v->selection = gtk_single_selection_new(G_LIST_MODEL(v->store));
     gtk_single_selection_set_autoselect(v->selection, FALSE);
-    GtkWidget *table = gtk_column_view_new(GTK_SELECTION_MODEL(v->selection));
+    GtkWidget *table = v->table = gtk_column_view_new(GTK_SELECTION_MODEL(v->selection));
     for (size_t i = 0; i < G_N_ELEMENTS(columns); i++)
         ui_add_column(GTK_COLUMN_VIEW(table), &columns[i]);
     gtk_widget_add_css_class(table, "data-table");
+    ui_tab_leaves(table);
     gtk_accessible_update_property(GTK_ACCESSIBLE(table), GTK_ACCESSIBLE_PROPERTY_LABEL, "Changes", -1);
     g_signal_connect_swapped(v->selection, "notify::selected-item", G_CALLBACK(on_selected), v);
     GtkWidget *scroll = gtk_scrolled_window_new();
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), table);
-    gtk_widget_set_size_request(scroll, 280, 160);
+    gtk_widget_set_size_request(scroll, 280, 100);
     return scroll;
 }
 
@@ -408,4 +410,12 @@ char *diff_view_warnings(DiffView *v)
         free(warning);
     }
     return g_string_free(text, text->len == 0);
+}
+
+void diff_view_focus(DiffView *v)
+{
+    if (gtk_widget_get_mapped(v->table))
+        ui_focus_selected(v->table);
+    else
+        gtk_widget_grab_focus(v->side[BT_DIFF_BEFORE].button);
 }

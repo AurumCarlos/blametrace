@@ -180,14 +180,17 @@ static void skip_ws(parser *ps)
 
 static void jv_clear(jv *v)
 {
-    free(v->s);
-    for (size_t i = 0; i < v->n; i++) {
-        jv_clear(&v->items[i]);
-        if (v->keys)
-            free(v->keys[i]);
+    if (v->type == JV_STRING) {
+        free(v->s);
+    } else if (v->type == JV_ARRAY || v->type == JV_OBJECT) {
+        for (size_t i = 0; i < v->n; i++) {
+            jv_clear(&v->items[i]);
+            if (v->keys)
+                free(v->keys[i]);
+        }
+        free(v->items);
+        free(v->keys);
     }
-    free(v->items);
-    free(v->keys);
     memset(v, 0, sizeof *v);
 }
 
@@ -309,7 +312,8 @@ static int parse_string(parser *ps, char **out)
             return perr(ps, "bad escape");
         }
     }
-    *out = sb_detach(&sb);
+    size_t size = sb.len + 1;
+    *out = xrealloc(sb_detach(&sb), size);
     return 0;
 }
 
@@ -410,6 +414,9 @@ static int parse_container(parser *ps, jv *v, int depth, bool object)
         }
         if (*ps->p == close) {
             ps->p++;
+            v->items = xrealloc(v->items, v->n * sizeof *v->items);
+            if (object)
+                v->keys = xrealloc(v->keys, v->n * sizeof *v->keys);
             return 0;
         }
         return perr(ps, object ? "expected ',' or '}'" : "expected ',' or ']'");

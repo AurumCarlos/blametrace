@@ -139,6 +139,9 @@ void detail_pane_show(DetailPane *d, Session *s, const bt_rec *r)
     if (jv_len(jv_get(r->v, "args")))
         add_section(box, "Arguments", build_args(r));
     add_section(box, "Stack", build_stack(&s->trace, r));
+    /* Before the source, which is long: the blame is visible without scrolling. */
+    if (s->trace.repo)
+        add_section(box, "Blame", build_blame(&s->trace, r));
     if (s->trace.repo && r->frame >= 0) {
         bt_source src = bt_source_of(&s->trace, r);
         GtkWidget *view = source_view_widget(d->source);
@@ -149,8 +152,6 @@ void detail_pane_show(DetailPane *d, Session *s, const bt_rec *r)
         bt_source_clear(&src);
         add_section(box, "Source", view);
     }
-    if (s->trace.repo)
-        add_section(box, "Blame", build_blame(&s->trace, r));
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(d->scroll), box);
     gtk_adjustment_set_value(gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(d->scroll)), 0);
     gtk_stack_set_visible_child_name(GTK_STACK(d->root), "event");
@@ -176,7 +177,7 @@ DetailPane *detail_pane_new(void)
     gtk_widget_add_css_class(none, "dim-label");
     gtk_stack_add_named(GTK_STACK(d->root), none, "none");
     gtk_stack_add_named(GTK_STACK(d->root), d->scroll, "event");
-    gtk_widget_set_size_request(d->root, 320, 160);
+    gtk_widget_set_size_request(d->root, 320, 120);
     g_object_set_data_full(G_OBJECT(d->root), "detail-pane", d, pane_free);
     return d;
 }

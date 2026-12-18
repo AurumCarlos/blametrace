@@ -26,14 +26,18 @@ static void on_show(GtkWidget *button, gpointer data)
 GtkWidget *commit_details_new(const char *repo, const bt_rec *r)
 {
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
-    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-    gtk_box_append(GTK_BOX(row), ui_value(r->commit));
-    gtk_box_append(GTK_BOX(row), ui_copy_button(r->commit, "Copy Hash"));
-    gtk_box_append(GTK_BOX(box), row);
     GtkWidget *summary = ui_label(r->summary, NULL);
     gtk_label_set_wrap(GTK_LABEL(summary), TRUE);
     gtk_label_set_selectable(GTK_LABEL(summary), TRUE);
     gtk_box_append(GTK_BOX(box), summary);
+    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    GtkWidget *hash = ui_value(r->commit);
+    gtk_widget_set_hexpand(hash, FALSE); /* the button stays next to it */
+    gtk_label_set_wrap(GTK_LABEL(hash), FALSE);
+    gtk_label_set_ellipsize(GTK_LABEL(hash), PANGO_ELLIPSIZE_END);
+    gtk_box_append(GTK_BOX(row), hash);
+    gtk_box_append(GTK_BOX(row), ui_copy_button(r->commit, "Copy Hash"));
+    gtk_box_append(GTK_BOX(box), row);
     g_autofree char *who = g_strdup_printf("%s, %s", r->author ? r->author : "?", r->date ? r->date : "?");
     gtk_box_append(GTK_BOX(box), ui_label(who, "dim-label"));
     /* The hash comes from a file and becomes an argument of git. */

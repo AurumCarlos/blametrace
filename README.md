@@ -17,6 +17,12 @@ openat("toy.conf", O_RDONLY) = 3  <- config.c:10 load_config()  <- 7f7897e "load
 connect(127.0.0.1:40697) = 0  <- net.c:23 send_metrics()  <- be2a798 "add telemetry" (Carol, 2024-06-15)
 ```
 
+`blametrace-gui` shows the same traces in a window:
+
+![Events of a trace, with the stack, the blame and the source of the selected one (dark style)](docs/screenshots/events.png)
+
+![Commits of a trace, with the behaviours attributed to each (light style)](docs/screenshots/commits.png)
+
 The demo, [`demo/demo.sh`](demo/demo.sh), plays `run`, `diff` and `bisect`
 on a small repository that it rebuilds each time. Replay its recording with
 `asciinema play demo/demo.cast`.

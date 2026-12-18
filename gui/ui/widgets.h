@@ -35,6 +35,11 @@ void ui_bind_call(GtkWidget *label, gpointer item);
 void ui_bind_location(GtkWidget *label, gpointer item);
 void ui_bind_outcome(GtkWidget *label, gpointer item);
 
+/* Tab leaves the list instead of going through its rows, which the arrows do. */
+void ui_tab_leaves(GtkWidget *view);
+/* Keyboard focus to the selected row of a list or column view. */
+void ui_focus_selected(GtkWidget *view);
+
 /* Initial width of a list that has the detail of an event next to it. */
 #define UI_LIST_WIDTH 860
 

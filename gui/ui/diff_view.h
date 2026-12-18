@@ -22,6 +22,9 @@ GtkPaned *diff_view_paned(DiffView *v);
 void diff_view_set_current(DiffView *v, Session *s);
 void diff_view_open(DiffView *v, DiffSide side, GFile *file);
 
+/* Keyboard focus to the selected change. */
+void diff_view_focus(DiffView *v);
+
 /* "2 added, 1 removed"; "" if there is nothing to compare. Caller frees. */
 char *diff_view_status(DiffView *v);
 /* Warnings about the two traces, or NULL. Caller frees. */
