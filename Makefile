@@ -26,6 +26,9 @@ SRCS      := $(wildcard src/*.c)
 LIB_SRCS  := $(filter-out src/main.c,$(SRCS))
 OBJS      := $(SRCS:src/%.c=$(BUILD)/obj/%.o)
 LIB_OBJS  := $(LIB_SRCS:src/%.c=$(BUILD)/obj/%.o)
+# The part of the GUI that does not need GTK: built and tested by make check.
+CORE_SRCS := $(wildcard gui/core/*.c)
+CORE_OBJS := $(CORE_SRCS:gui/core/%.c=$(BUILD)/gui-core/%.o)
 UNIT_SRCS := $(wildcard tests/unit/*.c)
 UNIT_OBJS := $(UNIT_SRCS:tests/unit/%.c=$(BUILD)/unit/%.o)
 
@@ -46,10 +49,13 @@ $(BIN): $(OBJS)
 $(BUILD)/obj/%.o: src/%.c | $(BUILD)/obj
 	$(CC) $(BTCFLAGS) -c -o $@ $<
 
-$(BUILD)/unit/%.o: tests/unit/%.c | $(BUILD)/unit
-	$(CC) $(BTCFLAGS) -Itests/unit -c -o $@ $<
+$(BUILD)/gui-core/%.o: gui/core/%.c | $(BUILD)/gui-core
+	$(CC) $(BTCFLAGS) -Igui/core -c -o $@ $<
 
-$(UNIT_BIN): $(UNIT_OBJS) $(LIB_OBJS)
+$(BUILD)/unit/%.o: tests/unit/%.c | $(BUILD)/unit
+	$(CC) $(BTCFLAGS) -Itests/unit -Igui/core -c -o $@ $<
+
+$(UNIT_BIN): $(UNIT_OBJS) $(CORE_OBJS) $(LIB_OBJS)
 	$(CC) $(BTLDFLAGS) -o $@ $^ $(DW_LIBS)
 
 # Test helper: not part of blametrace, never sanitized.
@@ -68,7 +74,7 @@ $(BENCH_BIN): tests/bench/syscalls.c | $(BUILD)
 $(JQ_BIN): tests/helpers/jsonl_query.c $(BUILD)/obj/json.o $(BUILD)/obj/common.o
 	$(CC) $(BTCFLAGS) $(BTLDFLAGS) -o $@ $^
 
-$(BUILD) $(BUILD)/obj $(BUILD)/unit:
+$(BUILD) $(BUILD)/obj $(BUILD)/unit $(BUILD)/gui-core:
 	mkdir -p $@
 
 check: unit integration
@@ -101,4 +107,4 @@ bench: $(BIN) $(BENCH_BIN)
 clean:
 	rm -rf build
 
--include $(OBJS:.o=.d) $(UNIT_OBJS:.o=.d)
+-include $(OBJS:.o=.d) $(UNIT_OBJS:.o=.d) $(CORE_OBJS:.o=.d)

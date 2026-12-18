@@ -4,7 +4,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#include "diff.h"
+#include "behaviour.h"
 #include "json.h"
 #include "minitest.h"
 #include "normalize.h"
