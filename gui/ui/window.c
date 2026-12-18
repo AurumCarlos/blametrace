@@ -9,6 +9,7 @@ struct _BtWindow {
     GtkWidget *search_button;
     GtkWidget *status, *state; /* both ends of the status bar */
     EventsView *events;
+    CommitsView *commits;
     Session *session;          /* shown */
     GCancellable *loading;     /* of the session being read */
     char *error;               /* shown in the banner, before warnings */
@@ -77,6 +78,7 @@ static void install(BtWindow *w, Session *s)
     g_autofree char *title = g_strdup_printf("%s - Blametrace", name);
     gtk_window_set_title(GTK_WINDOW(w), title);
     events_view_set_session(w->events, s);
+    commits_view_set_session(w->commits, s);
 }
 
 static void on_loaded(Session *s, gboolean done, const GError *error, gpointer data)
@@ -86,8 +88,10 @@ static void on_loaded(Session *s, gboolean done, const GError *error, gpointer d
     /* The current trace stays until the new one proves to be a trace. */
     if (w->session != s && (t->meta || t->n))
         install(w, s);
-    if (w->session == s)
+    if (w->session == s) {
         events_view_update(w->events, done);
+        commits_view_update(w->commits, done);
+    }
     if (done) {
         g_autofree char *message = NULL;
         if (error)
@@ -246,6 +250,14 @@ static void set_paned(AdwBreakpoint *bp, GtkPaned *paned, GtkOrientation orienta
     g_value_unset(&v);
 }
 
+/* From a behaviour to its first event. */
+static void on_behaviour(const bt_rec *r, gpointer data)
+{
+    BtWindow *w = data;
+    bt_window_show_page(w, "events");
+    events_view_select(w->events, r);
+}
+
 static void bt_window_init(BtWindow *w)
 {
     gtk_window_set_default_size(GTK_WINDOW(w), 1360, 820);
@@ -258,6 +270,9 @@ static void bt_window_init(BtWindow *w)
     w->events = events_view_new(update_status, w);
     adw_view_stack_add_titled_with_icon(ADW_VIEW_STACK(w->pages), events_view_widget(w->events), "events",
                                         "Events", "view-list-symbolic");
+    w->commits = commits_view_new(on_behaviour, w);
+    adw_view_stack_add_titled_with_icon(ADW_VIEW_STACK(w->pages), commits_view_widget(w->commits), "commits",
+                                        "Commits", "document-open-recent-symbolic");
 
     w->banner = adw_banner_new("");
     adw_banner_set_use_markup(ADW_BANNER(w->banner), FALSE);
@@ -277,6 +292,7 @@ static void bt_window_init(BtWindow *w)
      * the narrowest detail need about 1080 px. */
     AdwBreakpoint *narrow = adw_breakpoint_new(adw_breakpoint_condition_parse("max-width: 1080px"));
     set_paned(narrow, events_view_paned(w->events), GTK_ORIENTATION_VERTICAL, 300);
+    set_paned(narrow, commits_view_paned(w->commits), GTK_ORIENTATION_VERTICAL, 240);
     adw_application_window_add_breakpoint(ADW_APPLICATION_WINDOW(w), narrow);
 
     g_signal_connect_swapped(w->pages, "notify::visible-child", G_CALLBACK(on_page), w);
@@ -350,4 +366,14 @@ const char *bt_window_get_status(BtWindow *w)
 const char *bt_window_get_state(BtWindow *w)
 {
     return gtk_label_get_text(GTK_LABEL(w->state));
+}
+
+CommitsView *bt_window_get_commits(BtWindow *w)
+{
+    return w->commits;
+}
+
+const char *bt_window_get_page(BtWindow *w)
+{
+    return adw_view_stack_get_visible_child_name(ADW_VIEW_STACK(w->pages));
 }

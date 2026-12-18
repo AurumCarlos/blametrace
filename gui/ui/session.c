@@ -106,6 +106,7 @@ struct _BtItem {
     GObject parent_instance;
     Session *session;
     gpointer value;
+    guint count;
 };
 
 G_DEFINE_FINAL_TYPE(BtItem, bt_item, G_TYPE_OBJECT)
@@ -142,4 +143,22 @@ bt_rec *bt_item_rec(gpointer item)
 bt_commit_group *bt_item_group(gpointer item)
 {
     return BT_ITEM(item)->value;
+}
+
+guint bt_item_count(gpointer item)
+{
+    return BT_ITEM(item)->count;
+}
+
+void bt_items_sync(GListStore *store, Session *s, const gpointer *values, const guint *counts, guint n)
+{
+    for (guint i = 0; i < n; i++) {
+        g_autoptr(BtItem) have = g_list_model_get_item(G_LIST_MODEL(store), i);
+        gboolean same = have && have->value == values[i];
+        if (same && have->count == counts[i])
+            continue;
+        g_autoptr(BtItem) item = bt_item_new(s, values[i]);
+        item->count = counts[i];
+        g_list_store_splice(store, i, same ? 1 : 0, (gpointer *)&item, 1);
+    }
 }

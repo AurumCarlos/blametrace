@@ -4,6 +4,7 @@
 
 #include <adwaita.h>
 
+#include "commits_view.h"
 #include "events_view.h"
 #include "session.h"
 
@@ -17,6 +18,8 @@ void bt_window_show_page(BtWindow *w, const char *name);
 /* State, for the tests. */
 Session *bt_window_get_session(BtWindow *w);
 EventsView *bt_window_get_events(BtWindow *w);
+CommitsView *bt_window_get_commits(BtWindow *w);
+const char *bt_window_get_page(BtWindow *w);
 const char *bt_window_get_banner(BtWindow *w); /* "" when hidden */
 const char *bt_window_get_status(BtWindow *w); /* left of the status bar */
 const char *bt_window_get_state(BtWindow *w);  /* right of the status bar */

@@ -346,13 +346,8 @@ EventsView *events_view_new(void (*status_changed)(gpointer), gpointer data)
     gtk_paned_set_shrink_end_child(GTK_PANED(v->paned), FALSE);
     gtk_paned_set_position(GTK_PANED(v->paned), 800);
 
-    GtkWidget *open = gtk_button_new_with_label("Open Trace");
-    gtk_actionable_set_action_name(GTK_ACTIONABLE(open), "win.open");
-    gtk_widget_set_halign(open, GTK_ALIGN_CENTER);
     v->stack = gtk_stack_new();
-    gtk_stack_add_named(
-        GTK_STACK(v->stack),
-        ui_status_page("No Trace Open", "Open a file written by blametrace run --json.", open), "empty");
+    gtk_stack_add_named(GTK_STACK(v->stack), ui_no_trace_page(), "empty");
     gtk_stack_add_named(GTK_STACK(v->stack), v->paned, "list");
     gtk_widget_set_vexpand(v->stack, TRUE);
     gtk_box_append(GTK_BOX(v->root), v->stack);
