@@ -390,7 +390,7 @@ void events_view_set_session(EventsView *v, Session *s)
     events_view_update(v, FALSE);
 }
 
-void events_view_update(EventsView *v, gboolean done)
+gboolean events_view_update(EventsView *v, gboolean done)
 {
     const bt_trace *t = v->session ? &v->session->trace : NULL;
     guint have = g_list_model_get_n_items(G_LIST_MODEL(v->store));
@@ -406,13 +406,10 @@ void events_view_update(EventsView *v, gboolean done)
         v->updating = FALSE;
     }
     refresh_pages(v);
-    /* Start on the first event that has something to say. */
-    if (done && t && t->n && !events_view_selected(v) && !bt_filter_active(&v->criteria)) {
-        size_t i = 0;
-        while (i < t->n && !t->ev[i]->has_blame)
-            i++;
-        events_view_select(v, t->ev[i < t->n ? i : 0]);
-    }
+    if (!done || events_view_selected(v) || !n_shown(v))
+        return FALSE;
+    gtk_single_selection_set_selected(v->selection, 0);
+    return TRUE;
 }
 
 void events_view_select(EventsView *v, const bt_rec *r)

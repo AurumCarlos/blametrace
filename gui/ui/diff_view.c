@@ -226,9 +226,12 @@ typedef struct {
 static void on_chosen(GObject *source, GAsyncResult *res, gpointer data)
 {
     Choice *c = data;
-    g_autoptr(GFile) file = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(source), res, NULL);
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GFile) file = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(source), res, &error);
     if (file)
         diff_view_open(c->view, c->side, file);
+    else
+        ui_dialog_failed(c->root, error);
     g_object_unref(c->root);
     g_free(c);
 }

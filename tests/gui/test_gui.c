@@ -113,6 +113,59 @@ static gboolean shows(BtWindow *w, const char *text)
     return find_label(GTK_WIDGET(w), text) != NULL;
 }
 
+/* ---- input ------------------------------------------------------------ */
+
+/* First controller of a type that a widget has, after `skip` others. */
+static gpointer controller_of(GtkWidget *w, GType type, guint skip)
+{
+    g_autoptr(GListModel) all = gtk_widget_observe_controllers(w);
+    for (guint i = 0; i < g_list_model_get_n_items(all); i++) {
+        g_autoptr(GObject) c = g_list_model_get_item(all, i);
+        if (G_TYPE_CHECK_INSTANCE_TYPE(c, type) && !skip--)
+            return c; /* the widget owns it */
+    }
+    return NULL;
+}
+
+/* What a key does: from the widget that has the focus, the first one up with
+ * a binding for it. GTK 4 cannot make key events. */
+static gboolean press(BtWindow *w, guint keyval)
+{
+    g_autoptr(GtkShortcutTrigger) key = gtk_keyval_trigger_new(keyval, 0);
+    for (GtkWidget *at = gtk_root_get_focus(GTK_ROOT(w)); at; at = gtk_widget_get_parent(at)) {
+        GListModel *keys;
+        for (guint n = 0; (keys = controller_of(at, GTK_TYPE_SHORTCUT_CONTROLLER, n)); n++) {
+            for (guint i = 0; i < g_list_model_get_n_items(keys); i++) {
+                g_autoptr(GtkShortcut) s = g_list_model_get_item(keys, i);
+                if (gtk_shortcut_trigger_equal(gtk_shortcut_get_trigger(s), key) &&
+                    gtk_shortcut_action_activate(gtk_shortcut_get_action(s), 0, at,
+                                                 gtk_shortcut_get_arguments(s)))
+                    return TRUE;
+            }
+        }
+    }
+    return FALSE;
+}
+
+static guint selected_row(BtWindow *w)
+{
+    const bt_rec *r = events_view_selected(bt_window_get_events(w));
+    return r ? (guint)r->seq : 0;
+}
+
+/* The first event is selected, and the arrow keys go on from there. */
+static void check_arrows(BtWindow *w)
+{
+    CHECK_STR(bt_window_get_page(w), "events");
+    CHECK(selected_row(w) == 1);
+    CHECK(press(w, GDK_KEY_Down));
+    CHECK(selected_row(w) == 2);
+    CHECK(press(w, GDK_KEY_Down));
+    CHECK(selected_row(w) == 3);
+    CHECK(press(w, GDK_KEY_Up));
+    CHECK(selected_row(w) == 2);
+}
+
 /* ---- screenshots ------------------------------------------------------ */
 
 static void shoot_one(GtkWidget *win, const char *name, const char *suffix)
@@ -184,9 +237,7 @@ static void test_events(void)
     CHECK_STR(bt_window_get_status(w), all);
     CHECK_STR(bt_window_get_state(w), "toy.jsonl: exited with status 0");
     CHECK_STR(bt_window_get_banner(w), "");
-    /* The first event with a blame is selected. */
-    CHECK_STR(events_view_selected(v)->target, "toy.conf");
-    CHECK(shows(w, "load config file"));
+    check_arrows(w);
 
     const bt_rec *c = event_for(w, "connect", "127.0.0.1");
     events_view_select(v, c);
@@ -233,6 +284,88 @@ static void test_events(void)
     close_window(w);
 }
 
+static GtkWindow *child_window(BtWindow *parent)
+{
+    for (GList *l = gtk_application_get_windows(app); l; l = l->next) {
+        if (gtk_window_get_transient_for(l->data) == GTK_WINDOW(parent))
+            return l->data;
+    }
+    return NULL;
+}
+
+static const char *waited_name;
+
+static gboolean name_loaded(BtWindow *w)
+{
+    Session *s = bt_window_get_session(w);
+    return s && !s->loading && g_str_equal(s->name, waited_name);
+}
+
+/* Other ways in: dropped on the window, or with a trace already open. */
+static void test_open(void)
+{
+    BtWindow *w = open_window(NULL);
+    GtkDropTarget *drop = controller_of(GTK_WIDGET(w), GTK_TYPE_DROP_TARGET, 0);
+    CHECK(drop != NULL);
+    /* File managers offer this type. */
+    g_autoptr(GdkContentFormats) types = gdk_content_formats_union_deserialize_mime_types(
+        gdk_content_formats_ref(gtk_drop_target_get_formats(drop)));
+    CHECK(gdk_content_formats_contain_mime_type(types, "text/uri-list"));
+    static const char *const names[] = {"toy.jsonl", "uring.jsonl", "dirty.jsonl"};
+    for (size_t i = 0; drop && i < G_N_ELEMENTS(names); i++) {
+        g_autofree char *path = g_build_filename(dir, names[i], NULL);
+        g_auto(GValue) file = G_VALUE_INIT;
+        g_value_init(&file, G_TYPE_FILE);
+        g_value_take_object(&file, g_file_new_for_path(path));
+        gboolean handled = FALSE;
+        g_signal_emit_by_name(drop, "drop", &file, 10.0, 10.0, &handled);
+        CHECK(handled);
+        waited_name = names[i];
+        WAIT(w, name_loaded);
+        check_arrows(w);
+        /* The next one takes the focus from the search or another page. */
+        if (i == 0)
+            gtk_widget_activate_action(GTK_WIDGET(w), "win.find", NULL);
+        else
+            bt_window_show_page(w, "commits");
+    }
+    close_window(w);
+}
+
+/* Why a file dialog gave no file. */
+static void test_dialog_errors(void)
+{
+    BtWindow *w = open_window("toy.jsonl");
+    WAIT(w, loaded);
+    GtkWidget *inside[] = {events_view_widget(bt_window_get_events(w)), diff_view_widget(bt_window_get_diff(w))};
+    g_autoptr(GError) closed = g_error_new(GTK_DIALOG_ERROR, GTK_DIALOG_ERROR_DISMISSED, "Dismissed by user");
+    ui_dialog_failed(inside[0], closed);
+    ui_dialog_failed(inside[0], NULL);
+    spin(300);
+    CHECK(!shows(w, "Could not open file chooser"));
+    for (size_t i = 0; i < G_N_ELEMENTS(inside); i++) {
+        g_autofree char *why = g_strdup_printf("no <portal> %zu", i);
+        g_autofree char *text = g_strdup_printf("Could not open file chooser: %s", why);
+        g_autoptr(GError) failed = g_error_new_literal(GTK_DIALOG_ERROR, GTK_DIALOG_ERROR_FAILED, why);
+        ui_dialog_failed(inside[i], failed);
+        if (i == 0) {
+            spin(400);
+            CHECK(shows(w, text));
+            shoot(GTK_WIDGET(w), "toast");
+        }
+    }
+    close_window(w);
+
+    /* The dialog that asks for a program has its own. */
+    w = open_window(NULL);
+    gtk_widget_activate_action(GTK_WIDGET(w), "win.run", NULL);
+    spin(100);
+    GtkWindow *d = child_window(w);
+    GtkWidget *label = d ? find_label(GTK_WIDGET(d), "Repository") : NULL;
+    CHECK(label && gtk_widget_get_ancestor(label, ADW_TYPE_TOAST_OVERLAY));
+    close_window(w);
+}
+
 static const char *waited_text;
 
 static gboolean text_shown(BtWindow *w)
@@ -262,15 +395,6 @@ static const char *current_line(GtkWidget *root)
         const char *found = current_line(c);
         if (found)
             return found;
-    }
-    return NULL;
-}
-
-static GtkWindow *child_window(BtWindow *parent)
-{
-    for (GList *l = gtk_application_get_windows(app); l; l = l->next) {
-        if (gtk_window_get_transient_for(l->data) == GTK_WINDOW(parent))
-            return l->data;
     }
     return NULL;
 }
@@ -372,6 +496,7 @@ static void test_source(void)
     /* The repository is gone. */
     w = open_window("moved.jsonl");
     WAIT(w, loaded);
+    events_view_select(bt_window_get_events(w), event_for(w, "openat", "toy.conf"));
     wait_text(w, "Source not available: ");
     button = gtk_widget_get_ancestor(find_label(GTK_WIDGET(w), "Show Commit"), GTK_TYPE_BUTTON);
     g_signal_emit_by_name(button, "clicked");
@@ -571,7 +696,7 @@ static void test_run(void)
     WAIT(w, finished);
     CHECK_STR(bt_window_get_state(w), "toy: exited with status 0");
     CHECK_STR(bt_window_get_banner(w), "");
-    CHECK_STR(events_view_selected(bt_window_get_events(w))->target, "toy.conf");
+    check_arrows(w);
     CHECK(g_list_model_get_n_items(G_LIST_MODEL(commits_view_selection(bt_window_get_commits(w)))) == 5);
 
     /* Events come while the program runs, and Stop kills it. */
@@ -583,6 +708,13 @@ static void test_run(void)
     shoot(GTK_WIDGET(w), "running");
     gone_pid = bt_window_get_session(w)->trace.ev[0]->pid;
     CHECK(!gone(w));
+    /* The end leaves the event that was chosen meanwhile, and the search. */
+    CHECK(events_view_selected(bt_window_get_events(w)) == NULL);
+    const bt_rec *chosen = event_for(w, "openat", "toy.conf");
+    events_view_select(bt_window_get_events(w), chosen);
+    gtk_widget_activate_action(GTK_WIDGET(w), "win.find", NULL);
+    GtkWidget *focus = gtk_root_get_focus(GTK_ROOT(w));
+    CHECK(GTK_IS_TEXT(focus));
     gtk_widget_activate_action(GTK_WIDGET(w), "win.stop", NULL);
     WAIT(w, finished);
     WAIT(w, gone);
@@ -590,6 +722,8 @@ static void test_run(void)
     CHECK(strstr(bt_window_get_banner(w), "no debug information") != NULL);
     CHECK(has_cat(w));
     spin(50);
+    CHECK(events_view_selected(bt_window_get_events(w)) == chosen);
+    CHECK(gtk_root_get_focus(GTK_ROOT(w)) == focus);
     CHECK(shows(w, "Run") && !shows(w, "Stop"));
 
     /* Errors. A run that does not start leaves the trace in place. */
@@ -695,6 +829,8 @@ static void test_diff(void)
     bt_window_show_page(w, "diff");
     wait_status(w, "1 added, 0 removed");
     bt_window_open(w, before);
+    CHECK_STR(bt_window_get_page(w), "events");
+    bt_window_show_page(w, "diff"); /* stays, once the trace is loaded */
     wait_status(w, "0 added, 0 removed");
     /* Closing while comparing must not crash. */
     diff_view_open(v, BT_DIFF_BEFORE, after);
@@ -809,6 +945,8 @@ static void on_activate(void)
     } tests[] = {
         {"empty", test_empty},
         {"events", test_events},
+        {"open", test_open},
+        {"dialogs", test_dialog_errors},
         {"source", test_source},
         {"commits", test_commits},
         {"diff", test_diff},

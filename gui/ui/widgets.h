@@ -54,5 +54,8 @@ GtkWidget *ui_no_trace_page(void);
 
 /* File dialog for *.jsonl traces. */
 GtkFileDialog *ui_trace_dialog(const char *title);
+/* A file dialog returned no file: says why in the AdwToastOverlay around
+ * `from`, unless the user just closed the dialog. */
+void ui_dialog_failed(GtkWidget *from, const GError *error);
 
 #endif
