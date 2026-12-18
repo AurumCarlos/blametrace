@@ -5,6 +5,8 @@
 #   make asan       rebuild in build/asan with ASan+UBSan and run make check
 #   make valgrind   run make check with blametrace under valgrind
 #   make bench      tracing overhead: untraced, --no-seccomp, seccomp
+#   make gui        build build/blametrace-gui (needs GTK 4 and libadwaita)
+#   make check-gui  drive the real window (needs a display, or xvfb-run)
 #   make clean
 
 CC         ?= gcc
@@ -39,7 +41,21 @@ JQ_BIN   := $(BUILD)/jsonl_query
 URING_BIN := $(BUILD)/uring
 BENCH_BIN := $(BUILD)/bench_syscalls
 
-.PHONY: all check unit integration asan valgrind bench clean
+# The GUI. pkg-config is asked about GTK only when one of its targets is
+# built: the rest of this file does not need it.
+GUI_PKGS   := libadwaita-1 gtk4 gio-unix-2.0
+GUI_CFLAGS  = $(shell $(PKG_CONFIG) --cflags $(GUI_PKGS)) -Igui/core -Igui/ui \
+  -DGDK_VERSION_MIN_REQUIRED=GDK_VERSION_4_10 -DADW_VERSION_MIN_REQUIRED=ADW_VERSION_1_4
+GUI_LIBS    = $(shell $(PKG_CONFIG) --libs $(GUI_PKGS))
+GUI_SRCS   := $(wildcard gui/ui/*.c)
+GUI_OBJS   := $(GUI_SRCS:gui/ui/%.c=$(BUILD)/gui-ui/%.o)
+# What the GUI shares with blametrace: no ptrace, no libdw.
+SHARED     := common json strmap normalize behaviour trace
+SHARED_LIB := $(BUILD)/libblametrace.a
+GUI_BIN    := $(BUILD)/blametrace-gui
+GUI_TEST   := $(BUILD)/test_gui
+
+.PHONY: all check unit integration asan valgrind bench gui gui-deps check-gui clean
 
 all: $(BIN)
 
@@ -74,7 +90,32 @@ $(BENCH_BIN): tests/bench/syscalls.c | $(BUILD)
 $(JQ_BIN): tests/helpers/jsonl_query.c $(BUILD)/obj/json.o $(BUILD)/obj/common.o
 	$(CC) $(BTCFLAGS) $(BTLDFLAGS) -o $@ $^
 
-$(BUILD) $(BUILD)/obj $(BUILD)/unit $(BUILD)/gui-core:
+gui: $(GUI_BIN) $(BIN)
+
+gui-deps:
+	@$(PKG_CONFIG) --exists --print-errors "libadwaita-1 >= 1.4" "gtk4 >= 4.10" gio-unix-2.0
+
+$(BUILD)/gui-ui/%.o: gui/ui/%.c | $(BUILD)/gui-ui gui-deps
+	$(CC) $(BTCFLAGS) $(GUI_CFLAGS) -c -o $@ $<
+
+$(SHARED_LIB): $(SHARED:%=$(BUILD)/obj/%.o) $(CORE_OBJS)
+	rm -f $@
+	$(AR) rcs $@ $^
+
+$(GUI_BIN): $(GUI_OBJS) $(SHARED_LIB)
+	$(CC) $(BTLDFLAGS) -o $@ $^ $(GUI_LIBS)
+
+$(GUI_TEST): $(BUILD)/gui-ui/test_gui.o $(filter-out %/main.o,$(GUI_OBJS)) $(SHARED_LIB)
+	$(CC) $(BTLDFLAGS) -o $@ $^ $(GUI_LIBS)
+
+$(BUILD)/gui-ui/test_gui.o: tests/gui/test_gui.c | $(BUILD)/gui-ui gui-deps
+	$(CC) $(BTCFLAGS) $(GUI_CFLAGS) -c -o $@ $<
+
+check-gui: $(GUI_TEST) $(GUI_BIN) $(BIN) $(SINK_BIN) $(URING_BIN)
+	BT_BIN="$(abspath $(BIN))" BT_GUI="$(abspath $(GUI_BIN))" BT_GUI_TEST="$(abspath $(GUI_TEST))" \
+	BT_TCP_SINK="$(abspath $(SINK_BIN))" BT_URING="$(abspath $(URING_BIN))" sh tests/gui/run.sh
+
+$(BUILD) $(BUILD)/obj $(BUILD)/unit $(BUILD)/gui-core $(BUILD)/gui-ui:
 	mkdir -p $@
 
 check: unit integration
@@ -107,4 +148,4 @@ bench: $(BIN) $(BENCH_BIN)
 clean:
 	rm -rf build
 
--include $(OBJS:.o=.d) $(UNIT_OBJS:.o=.d) $(CORE_OBJS:.o=.d)
+-include $(OBJS:.o=.d) $(UNIT_OBJS:.o=.d) $(CORE_OBJS:.o=.d) $(GUI_OBJS:.o=.d) $(BUILD)/gui-ui/test_gui.d

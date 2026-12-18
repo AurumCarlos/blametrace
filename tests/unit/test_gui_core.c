@@ -4,6 +4,7 @@
 
 #include "banner.h"
 #include "commits.h"
+#include "describe.h"
 #include "excerpt.h"
 #include "filter.h"
 #include "minitest.h"
@@ -291,8 +292,65 @@ static void test_banner(void)
     bt_trace_clear(&t);
 }
 
+static void check_arg(const char *json, const char *want)
+{
+    jv *v = jv_parse(json, NULL);
+    char *s = bt_describe_arg(v);
+    CHECK_STREQ(s, want);
+    free(s);
+    jv_free(v);
+}
+
+static void check_frame(const bt_trace *t, const char *json, const char *want, bool want_in)
+{
+    jv *v = jv_parse(json, NULL);
+    bool in;
+    char *s = bt_describe_frame(t, v, &in);
+    CHECK_STREQ(s, want);
+    CHECK(in == want_in);
+    free(s);
+    jv_free(v);
+}
+
+static void test_describe(void)
+{
+    check_arg("{\"type\":\"fd\",\"value\":-100}", "AT_FDCWD");
+    check_arg("{\"type\":\"fd\",\"value\":3}", "3");
+    check_arg("{\"type\":\"int\",\"value\":-100}", "-100");
+    check_arg("{\"type\":\"hex\",\"value\":256}", "0x100");
+    check_arg("{\"type\":\"open_flags\",\"value\":\"O_RDONLY\",\"raw\":0}", "O_RDONLY");
+    check_arg("{\"type\":\"path\",\"value\":\"a\\nb\",\"truncated\":true}", "\"a\\nb\" (truncated)");
+    check_arg("{\"type\":\"path\",\"value\":null}", "NULL");
+    check_arg("{\"type\":\"path\",\"value\":null,\"fault\":true}", "unreadable address");
+    check_arg("{\"type\":\"argv\",\"value\":[\"true\",\"a b\"]}", "\"true\" \"a b\"");
+    check_arg("{\"type\":\"sockaddr\",\"value\":{\"family\":\"AF_INET\",\"address\":\"127.0.0.1\",\"port\":80}}",
+              "AF_INET 127.0.0.1 port 80");
+    check_arg("{\"type\":\"sockaddr\",\"value\":{\"family\":\"AF_UNIX\",\"path\":\"/run/x\",\"abstract\":false}}",
+              "AF_UNIX /run/x");
+    check_arg("{\"type\":\"sockaddr\",\"value\":{\"family\":99}}", "family 99");
+    check_arg("{}", "NULL");
+
+    bt_trace t;
+    sample(&t, false);
+    char *s = bt_describe_return(t.ev[0]);
+    CHECK_STREQ(s, "3");
+    free(s);
+    s = bt_describe_return(t.ev[1]);
+    CHECK_STREQ(s, "-1 ENOENT (No such file or directory)");
+    free(s);
+    s = bt_describe_return(t.ev[4]);
+    CHECK_STREQ(s, "no return seen");
+    free(s);
+    check_frame(&t, "{\"file\":\"/r/src/a.c\",\"line\":3,\"module\":\"/r/x\"}", "src/a.c:3", true);
+    check_frame(&t, "{\"file\":\"/r2/a.c\",\"line\":3,\"module\":\"/r2/x\"}", "x", false);
+    check_frame(&t, "{\"file\":null,\"line\":null,\"module\":\"/usr/lib/libc.so.6\"}", "libc.so.6", false);
+    check_frame(&t, "{}", "?", false);
+    bt_trace_clear(&t);
+}
+
 void suite_gui_core(void)
 {
+    test_describe();
     test_filter();
     test_commits();
     test_source();

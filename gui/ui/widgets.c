@@ -1,0 +1,134 @@
+#include "widgets.h"
+
+void ui_set_text(GtkWidget *label, const char *text)
+{
+    if (!text)
+        text = "";
+    if (g_utf8_validate(text, -1, NULL)) {
+        gtk_label_set_text(GTK_LABEL(label), text);
+    } else {
+        g_autofree char *valid = g_utf8_make_valid(text, -1);
+        gtk_label_set_text(GTK_LABEL(label), valid);
+    }
+}
+
+void ui_set_class(GtkWidget *w, const char *css_class, gboolean on)
+{
+    if (on)
+        gtk_widget_add_css_class(w, css_class);
+    else
+        gtk_widget_remove_css_class(w, css_class);
+}
+
+GtkWidget *ui_label(const char *text, const char *css_class)
+{
+    GtkWidget *l = gtk_label_new(NULL);
+    ui_set_text(l, text);
+    gtk_label_set_xalign(GTK_LABEL(l), 0);
+    if (css_class)
+        gtk_widget_add_css_class(l, css_class);
+    return l;
+}
+
+GtkWidget *ui_value(const char *text)
+{
+    GtkWidget *l = ui_label(text, "monospace");
+    gtk_label_set_selectable(GTK_LABEL(l), TRUE);
+    gtk_label_set_wrap(GTK_LABEL(l), TRUE);
+    gtk_label_set_wrap_mode(GTK_LABEL(l), PANGO_WRAP_WORD_CHAR);
+    gtk_widget_set_hexpand(l, TRUE);
+    return l;
+}
+
+static void free_text(gpointer data, GClosure *closure)
+{
+    (void)closure;
+    g_free(data);
+}
+
+static void on_copy(GtkButton *button, gpointer data)
+{
+    gdk_clipboard_set_text(gtk_widget_get_clipboard(GTK_WIDGET(button)), data);
+}
+
+GtkWidget *ui_copy_button(const char *text, const char *tooltip)
+{
+    GtkWidget *b = gtk_button_new_from_icon_name("edit-copy-symbolic");
+    gtk_widget_set_tooltip_text(b, tooltip);
+    gtk_widget_add_css_class(b, "flat");
+    gtk_widget_set_valign(b, GTK_ALIGN_CENTER);
+    g_signal_connect_data(b, "clicked", G_CALLBACK(on_copy), g_strdup(text), free_text, 0);
+    return b;
+}
+
+static void on_setup(GtkSignalListItemFactory *factory, GObject *object, gpointer data)
+{
+    (void)factory;
+    const UiColumn *col = data;
+    GtkWidget *l = gtk_label_new(NULL);
+    gtk_label_set_xalign(GTK_LABEL(l), col->xalign);
+    gtk_label_set_ellipsize(GTK_LABEL(l), col->ellipsize);
+    gtk_label_set_single_line_mode(GTK_LABEL(l), TRUE);
+    if (col->min_chars)
+        gtk_label_set_width_chars(GTK_LABEL(l), col->min_chars);
+    if (col->monospace)
+        gtk_widget_add_css_class(l, "monospace");
+    if (col->xalign > 0)
+        gtk_widget_add_css_class(l, "numeric");
+    gtk_list_item_set_child(GTK_LIST_ITEM(object), l);
+}
+
+static void on_bind(GtkSignalListItemFactory *factory, GObject *object, gpointer data)
+{
+    (void)factory;
+    const UiColumn *col = data;
+    GtkListItem *li = GTK_LIST_ITEM(object);
+    col->bind(gtk_list_item_get_child(li), gtk_list_item_get_item(li));
+}
+
+GtkColumnViewColumn *ui_add_column(GtkColumnView *view, const UiColumn *col)
+{
+    GtkListItemFactory *f = gtk_signal_list_item_factory_new();
+    g_signal_connect(f, "setup", G_CALLBACK(on_setup), (gpointer)col);
+    g_signal_connect(f, "bind", G_CALLBACK(on_bind), (gpointer)col);
+    GtkColumnViewColumn *c = gtk_column_view_column_new(col->title, f);
+    gtk_column_view_column_set_resizable(c, TRUE);
+    gtk_column_view_column_set_expand(c, col->expand);
+    if (col->width > 0)
+        gtk_column_view_column_set_fixed_width(c, col->width);
+    if (col->compare) {
+        g_autoptr(GtkSorter) s = GTK_SORTER(gtk_custom_sorter_new(col->compare, NULL, NULL));
+        gtk_column_view_column_set_sorter(c, s);
+    }
+    gtk_column_view_append_column(view, c);
+    g_object_unref(c); /* the view has its own reference */
+    return c;
+}
+
+GtkWidget *ui_status_page(const char *title, const char *description, GtkWidget *child)
+{
+    GtkWidget *p = adw_status_page_new();
+    adw_status_page_set_title(ADW_STATUS_PAGE(p), title);
+    adw_status_page_set_description(ADW_STATUS_PAGE(p), description);
+    adw_status_page_set_child(ADW_STATUS_PAGE(p), child);
+    gtk_widget_add_css_class(p, "compact");
+    gtk_widget_set_vexpand(p, TRUE);
+    return p;
+}
+
+GtkFileDialog *ui_trace_dialog(const char *title)
+{
+    GtkFileDialog *d = gtk_file_dialog_new();
+    gtk_file_dialog_set_title(d, title);
+    g_autoptr(GListStore) filters = g_list_store_new(GTK_TYPE_FILE_FILTER);
+    g_autoptr(GtkFileFilter) traces = gtk_file_filter_new();
+    gtk_file_filter_set_name(traces, "Traces (*.jsonl)");
+    gtk_file_filter_add_pattern(traces, "*.jsonl");
+    g_list_store_append(filters, traces);
+    g_autoptr(GtkFileFilter) all = gtk_file_filter_new();
+    gtk_file_filter_set_name(all, "All files");
+    gtk_file_filter_add_pattern(all, "*");
+    g_list_store_append(filters, all);
+    gtk_file_dialog_set_filters(d, G_LIST_MODEL(filters));
+    return d;
+}
